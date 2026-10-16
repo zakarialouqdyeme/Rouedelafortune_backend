@@ -1,0 +1,9 @@
+/config/config.php
+/storage/logs/*.log
+/public/uploads/gifts/*
+!/public/uploads/gifts/.gitkeep
+/public/uploads/branding/*
+!/public/uploads/branding/.gitkeep
+/.idea/
+/.vscode/
+.DS_Store

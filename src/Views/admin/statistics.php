@@ -1,0 +1,56 @@
+<?php
+$spinTotal = (int) ($totals['spins'] ?? 0);
+$winnerTotal = (int) ($totals['winners'] ?? 0);
+$winRate = $spinTotal > 0 ? round(($winnerTotal / $spinTotal) * 100, 1) : 0;
+$dailyMaximum = max([1, ...array_map(static fn(array $row): int => (int) $row['spins'], $byDay)]);
+$cards = [
+    ['Total participants', (int) $totals['participants']],
+    ['Tours terminés', $spinTotal],
+    ['Total gagnants', $winnerTotal],
+    ['Résultats sans gain', (int) $totals['no_prize']],
+    ['Taux de gain', $winRate . ' %'],
+    ['Cadeaux récupérés', (int) $totals['collected']],
+    ['Stock restant actuel', (int) $totals['remaining']],
+];
+?>
+<div class="row g-3 mb-4">
+  <?php foreach ($cards as [$label, $value]): ?>
+    <div class="col-6 col-lg-3"><div class="card metric-card h-100"><div class="card-body"><div class="metric-label"><?= e($label) ?></div><div class="metric-value"><?= e($value) ?></div></div></div></div>
+  <?php endforeach; ?>
+</div>
+
+<div class="card mb-4">
+  <div class="card-header bg-white py-3"><strong>Tours par jour</strong></div>
+  <div class="card-body pb-5">
+    <?php if ($byDay): ?>
+      <div class="chart-bars">
+        <?php foreach ($byDay as $row): ?>
+          <div class="chart-bar" title="<?= (int) $row['spins'] ?> tours" style="height:<?= max(4, round(((int) $row['spins'] / $dailyMaximum) * 100)) ?>%"><span><?= e(date('d/m', strtotime($row['day']))) ?></span></div>
+        <?php endforeach; ?>
+      </div>
+    <?php else: ?>
+      <div class="empty">Aucune donnée disponible pour le moment.</div>
+    <?php endif; ?>
+  </div>
+</div>
+
+<div class="row g-4">
+  <div class="col-xl-6">
+    <div class="table-responsive"><table class="table"><thead><tr><th>Jour</th><th>Tours</th><th>Gagnants</th></tr></thead><tbody>
+      <?php foreach ($byDay as $row): ?><tr><td><?= e(date('d/m/Y', strtotime($row['day']))) ?></td><td><?= (int) $row['spins'] ?></td><td><?= (int) $row['winners'] ?></td></tr><?php endforeach; ?>
+      <?php if (!$byDay): ?><tr><td colspan="3" class="empty">Aucune donnée disponible pour le moment.</td></tr><?php endif; ?>
+    </tbody></table></div>
+  </div>
+  <div class="col-xl-6">
+    <div class="table-responsive"><table class="table"><thead><tr><th>Cadeau</th><th>Gagnants</th><th>Récupérés</th></tr></thead><tbody>
+      <?php foreach ($byGift as $row): ?><tr><td><?= e($row['name']) ?></td><td><?= (int) $row['won'] ?></td><td><?= (int) $row['collected'] ?></td></tr><?php endforeach; ?>
+      <?php if (!$byGift): ?><tr><td colspan="3" class="empty">Aucune donnée disponible pour le moment.</td></tr><?php endif; ?>
+    </tbody></table></div>
+  </div>
+  <div class="col-12">
+    <div class="table-responsive"><table class="table"><thead><tr><th>Appareil</th><th>Tours</th><th>Gagnants</th></tr></thead><tbody>
+      <?php foreach ($byDevice as $row): ?><tr><td><?= e($row['name']) ?></td><td><?= (int) $row['spins'] ?></td><td><?= (int) $row['winners'] ?></td></tr><?php endforeach; ?>
+      <?php if (!$byDevice): ?><tr><td colspan="3" class="empty">Aucune donnée disponible pour le moment.</td></tr><?php endif; ?>
+    </tbody></table></div>
+  </div>
+</div>

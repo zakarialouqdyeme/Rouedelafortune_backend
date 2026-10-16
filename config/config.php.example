@@ -1,0 +1,20 @@
+<?php
+// Copy this file to config.php and replace the values for Hostinger.
+return [
+    'app' => [
+        'name' => 'Roue de la Fortune',
+        'env' => 'production',
+        'url' => 'https://your-domain.example',
+        'timezone' => 'Africa/Casablanca',
+        'session_timeout' => 1800,
+        'upload_max_bytes' => 5242880,
+    ],
+    'database' => [
+        'host' => 'localhost',
+        'port' => '3306',
+        'name' => 'database_name',
+        'user' => 'database_user',
+        'password' => 'replace_me',
+        'charset' => 'utf8mb4',
+    ],
+];
