@@ -17,6 +17,10 @@ spl_autoload_register(static function (string $class): void {
 
 $configFile = BASE_PATH . '/config/config.php';
 $config = require (is_file($configFile) ? $configFile : BASE_PATH . '/config/config.example.php');
+$corsConfigFile = BASE_PATH . '/config/cors.php';
+if (is_file($corsConfigFile)) {
+    $config['cors'] = require $corsConfigFile;
+}
 \App\Config\Config::load($config);
 
 date_default_timezone_set((string) \App\Config\Config::get('app.timezone', 'Africa/Casablanca'));

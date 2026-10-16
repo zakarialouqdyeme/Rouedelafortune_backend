@@ -6,15 +6,11 @@ require dirname(__DIR__, 2) . '/src/bootstrap.php';
 
 use App\Controllers\ApiController;
 use App\Helpers\JsonResponse;
+use App\Middleware\CorsMiddleware;
 
 header('X-Content-Type-Options: nosniff');
 header('X-Frame-Options: DENY');
-
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    header('Allow: GET, POST, OPTIONS');
-    http_response_code(204);
-    exit;
-}
+CorsMiddleware::handle();
 
 $path = '/' . trim((string) parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH), '/');
 $apiPosition = strpos($path, '/api');
