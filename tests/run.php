@@ -7,7 +7,7 @@ require dirname(__DIR__) . '/src/bootstrap.php';
 use App\Services\PhoneNormalizer;
 use App\Services\CsvService;
 use App\Services\LocationService;
-use App\Services\PrizeDistributionService;
+use App\Services\GiftProbabilityService;
 
 $normalizer = new PhoneNormalizer();
 $cases = [
@@ -57,22 +57,25 @@ foreach ($csvCases as $input => $expected) {
 }
 fwrite(STDOUT, "CSV sanitization tests passed (" . count($csvCases) . " assertions).\n");
 
-$boundaries = [1=>'apron',5=>'apron',6=>'trivet',15=>'trivet',16=>'base',100=>'base'];
-foreach ($boundaries as $roll=>$expected) {
-    if (PrizeDistributionService::randomOutcome($roll) !== $expected) { fwrite(STDERR,"FAIL random boundary {$roll}.\n"); exit(1); }
-}
-$batch = PrizeDistributionService::shuffledBatch();
-$counts = array_count_values($batch);
-if (count($batch)!==20 || ($counts['base']??0)!==17 || ($counts['apron']??0)!==1 || ($counts['trivet']??0)!==2) {
-    fwrite(STDERR,"FAIL fixed batch quota.\n"); exit(1);
-}
+$makeRules=static fn(array$fractions):array=>array_merge([['gift_id'=>1,'campaign_role'=>'guaranteed','numerator'=>0,'denominator'=>1,'active'=>1]],array_map(static fn(int$id,array$f):array=>['gift_id'=>$id,'campaign_role'=>'bonus','numerator'=>$f[0],'denominator'=>$f[1],'active'=>1],array_keys($fractions),array_values($fractions)));
+foreach([[1,20,20,1],[1,30,30,1],[2,50,25,1],[1,500,500,1]]as[$n,$d,$scale,$quota]){$single=GiftProbabilityService::analyse($makeRules([2=>[$n,$d]]));if($single['scale']!==$scale||$single['quotas'][2]!==$quota){fwrite(STDERR,"FAIL fraction {$n}/{$d} analysis.\n");exit(1);}}
+$analysis=GiftProbabilityService::analyse($makeRules([2=>[1,20],3=>[1,30]]));
+if($analysis['scale']!==60||$analysis['quotas']!==[2=>3,3=>2]||$analysis['base_units']!==55){fwrite(STDERR,"FAIL 1/20 + 1/30 analysis.\n");exit(1);}
+foreach([1=>2,3=>2,4=>3,5=>3,6=>null,60=>null]as$roll=>$giftId)if(GiftProbabilityService::draw($analysis,$roll)!==$giftId){fwrite(STDERR,"FAIL exact random boundary {$roll}.\n");exit(1);}
+$batch=GiftProbabilityService::fixedSequence($analysis);$counts=array_count_values(array_map(static fn($id)=>$id===null?'base':(string)$id,$batch));if(count($batch)!==60||($counts['base']??0)!==55||($counts['2']??0)!==3||($counts['3']??0)!==2){fwrite(STDERR,"FAIL dynamic 60-position batch.\n");exit(1);}
+$twenty=GiftProbabilityService::analyse($makeRules([2=>[1,10],3=>[1,20]]));if($twenty['scale']!==20||$twenty['quotas']!==[2=>2,3=>1]||$twenty['base_units']!==17){fwrite(STDERR,"FAIL dynamic 20-position batch.\n");exit(1);}
+$exact=GiftProbabilityService::analyse($makeRules([2=>[1,2],3=>[1,2]]));if($exact['base_units']!==0){fwrite(STDERR,"FAIL exact 100 percent total.\n");exit(1);}
+$zero=GiftProbabilityService::analyse($makeRules([2=>[0,20]]));if($zero['bonus_units']!==0||$zero['base_units']!==1){fwrite(STDERR,"FAIL zero numerator.\n");exit(1);}
+try{GiftProbabilityService::analyse($makeRules([2=>[3,4],3=>[1,2]]));fwrite(STDERR,"FAIL total above 100 percent accepted.\n");exit(1);}catch(RuntimeException){}
+try{GiftProbabilityService::analyse($makeRules([2=>[21,20]]));fwrite(STDERR,"FAIL numerator above denominator accepted.\n");exit(1);}catch(RuntimeException){}
+$large=GiftProbabilityService::analyse($makeRules([2=>[1,997],3=>[1,991]]),10000);if($large['fixed_batch_allowed']){fwrite(STDERR,"FAIL oversized fixed batch accepted.\n");exit(1);}
 $url = LocationService::normalizeFrontendUrl('https://example.com/deployment/subfolder');
 if ($url !== 'https://example.com/deployment/subfolder/') { fwrite(STDERR,"FAIL frontend URL normalization.\n"); exit(1); }
 if (LocationService::normalizeFrontendUrl('https://example.com/') !== 'https://example.com/') { fwrite(STDERR,"FAIL root frontend URL normalization.\n"); exit(1); }
 foreach (['javascript:alert(1)','https://user:pass@example.com/','https://example.com/?x=1','https://example.com/#x'] as $invalidUrl) {
     try { LocationService::normalizeFrontendUrl($invalidUrl); fwrite(STDERR,"FAIL unsafe URL accepted.\n"); exit(1); } catch (InvalidArgumentException) {}
 }
-fwrite(STDOUT,"Prize distribution and frontend URL tests passed.\n");
+fwrite(STDOUT,"Configurable probability, dynamic batch, and frontend URL tests passed.\n");
 
 $seedSql = file_get_contents(BASE_PATH . '/database/seed.sql');
 preg_match_all("/\('Marjane [^']+','[^']+','([A-Za-z0-9_-]{24})',1,NOW\(\),NOW\(\)\)/u", (string) $seedSql, $seedLocations);
@@ -86,6 +89,11 @@ $byDay = [];
 $byGift = [];
 $byDevice = [];
 $byLocation = [];
+$locations = [];
+$statisticsLocationId = 0;
+$probabilityStats = [];
+$fixedProgress = null;
+$statisticsMode = 'random_probability';
 ob_start();
 require BASE_PATH . '/src/Views/admin/statistics.php';
 $statisticsHtml = ob_get_clean();

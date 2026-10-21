@@ -21,9 +21,12 @@ Use a disposable staging database. Keep production mode enabled when checking er
 17. Change the Web base URL and confirm all displayed/exported links update without changing their codes. Reject credentials, queries, fragments, non-HTTP schemes, and HTTP in production.
 18. Disable a location and confirm link resolution and spins reject it while historical rows remain visible.
 19. Submit a mismatched `site` and `location_id`; expect `LOCATION_MISMATCH`. Verify Android `location_id` and stable device UUID still work.
-20. Configure base/apron/trivet stock independently for two stores. A spin must only decrement the selected store.
-21. In random mode, verify deterministic boundary unit tests (1–5 apron, 6–15 trivet, 16–100 base); an unavailable bonus becomes base-only.
-22. In fixed mode, inspect a disposable batch after 20 successful spins: exactly 17 base-only, 1 apron and 2 trivet. Switch away mid-batch and back; progress must resume.
+20. Configure one guaranteed gift and several arbitrary bonuses independently for two stores. A spin must only decrement the selected store.
+21. In random mode, verify exact disjoint boundaries for 1/20, 1/30, 2/50 and 1/500; an unavailable selected bonus becomes base-only without changing other ranges.
+22. In fixed mode, verify 1/20 + 1/30 creates 60 positions (3, 2 and 55 base-only), while 1/10 + 1/20 creates 20 positions (2, 1 and 17 base-only). Switch away mid-batch and back; progress must resume.
 23. Exhaust a fixed-mode required bonus. Verify `INVENTORY_UNAVAILABLE`, no batch-position consumption and no phone reservation; replenish and retry.
 24. Verify every successful configured spin has a base `spin_awards` row and bonus spins have two rows. Collecting a winner marks all awards collected.
 25. Verify participants, winners, spins, statistics and CSV by location; inspect CSV cells beginning with `=`, `+`, `-` or `@` for apostrophe protection.
+26. Reject an active bonus total above 100%; accept a total of exactly 100% and a zero numerator.
+27. Reject fixed activation when the simplified-denominator PPCM exceeds the configured maximum, while keeping random mode available.
+28. Change a ratio while a fixed batch is incomplete. Confirm its stored version/snapshot and remaining positions are unchanged; the next batch must use the new version.

@@ -23,6 +23,7 @@ match ($route) {
     '/login' => $controller->login(),
     '/logout' => $controller->logout(),
     '/gifts' => $controller->gifts(),
+    '/probabilities' => $controller->probabilities(),
     '/gift-form' => $controller->giftForm(),
     '/stock' => $controller->stock(),
     '/locations' => $controller->locations(),

@@ -14,7 +14,7 @@ $items = [
 if (Session::hasRole(['super_admin', 'admin'])) {
     $items = array_merge(
         array_slice($items, 0, 1, true),
-        ['admin/locations' => ['Points de vente', 'bi-geo-alt'], 'admin/gifts' => ['Cadeaux', 'bi-gift'], 'admin/stock' => ['Stock journalier', 'bi-box-seam']],
+        ['admin/locations' => ['Points de vente', 'bi-geo-alt'], 'admin/gifts' => ['Cadeaux', 'bi-gift'], 'admin/probabilities' => ['Configuration des gains', 'bi-percent'], 'admin/stock' => ['Stock journalier', 'bi-box-seam']],
         array_slice($items, 1, null, true),
         ['admin/devices' => ['Appareils', 'bi-tablet'], 'admin/settings' => ['Paramètres', 'bi-gear']]
     );

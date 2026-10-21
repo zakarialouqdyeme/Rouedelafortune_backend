@@ -62,10 +62,11 @@ Cancelling a winner does not return inventory automatically, because the physica
 
 1. Sauvegardez les fichiers et exportez la base depuis hPanel/phpMyAdmin. Activez une courte fenêtre de maintenance pour éviter un spin pendant la migration.
 2. Téléversez le code en conservant `config/config.php`, `public/uploads/` et `storage/`.
-3. Exécutez une seule fois `database/migrations/2026_10_21_multi_location_prizes.sql` dans phpMyAdmin. Ce script est additif : il ne supprime aucune table et conserve gagnants, participants, cadeaux et ancien stock global.
-4. Ouvrez **Paramètres**. Configurez l’URL HTTPS de l’application Web, la boîte plastique, le tablier, le sous-plat et le mode global, puis enregistrez. Cette étape active explicitement le nouveau mécanisme ; jusque-là l’ancien tirage pondéré reste utilisé.
-5. Ouvrez **Stock journalier** et renseignez séparément les trois cadeaux pour chaque point de vente et chaque date. L’ancien stock global n’est jamais copié silencieusement vers les magasins.
-6. Vérifiez les dix liens dans **Points de vente**, testez `/api/locations`, la résolution d’un lien, puis effectuez un spin de staging. Réactivez ensuite la campagne.
+3. Exécutez une seule fois `database/migrations/2026_10_21_multi_location_prizes.sql`, puis `database/migrations/2026_10_22_configurable_gift_probabilities.sql` dans phpMyAdmin. Ces scripts sont additifs : ils ne suppriment aucune donnée historique. Le second migre les sélections de l’ancienne configuration et fige les lots déjà créés.
+4. Ouvrez **Configuration des gains**. Choisissez exactement un cadeau garanti, puis activez autant de bonus que nécessaire avec leurs fractions « X gagnants sur Y participations ». Vérifiez le total et la taille du lot exact avant d’enregistrer.
+5. Dans **Paramètres**, choisissez le mode global. Une configuration dont le PPCM dépasse la limite reste utilisable en mode aléatoire mais ne peut pas activer la répartition garantie.
+6. Ouvrez **Stock journalier** et renseignez chaque cadeau actif séparément pour chaque point de vente et chaque date. L’ancien stock global n’est jamais copié silencieusement vers les magasins.
+7. Vérifiez les dix liens dans **Points de vente**, testez `/api/locations`, la résolution d’un lien, puis effectuez un spin de staging. Réactivez ensuite la campagne.
 
 Les liens ont toujours la forme `web_frontend_base_url + ?site= + rawurlencode(web_link_code)`, par exemple `https://zackmesh.com/rouedelafortune_app_web/?site=CODE`. Modifier l’URL de base ne modifie ni le magasin ni son code.
 

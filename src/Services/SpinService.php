@@ -112,33 +112,32 @@ final class SpinService
     private function selectCampaignAwards(?array $location, string $date): array
     {
         if (!$location) throw new SpinException('LOCATION_REQUIRED', 'Sélectionnez un point de vente.', 422);
-        $base = $this->configuredGift('guaranteed_base_gift_id');
-        $apron = $this->configuredGift('apron_bonus_gift_id');
-        $trivet = $this->configuredGift('trivet_bonus_gift_id');
+        $probabilities = new GiftProbabilityService($this->pdo, $this->settings);
+        $rules = $probabilities->effectiveRules((int) $location['id']);
+        try { $analysis = GiftProbabilityService::analyse($rules, (int) $this->settings->get('fixed_max_batch_size', GiftProbabilityService::DEFAULT_MAX_BATCH)); }
+        catch (\RuntimeException $e) { throw new SpinException('PRIZE_CONFIGURATION_INCOMPLETE', $e->getMessage(), 503); }
+        $base = $analysis['guaranteed'];
         $mode = in_array($location['distribution_mode_override'], [PrizeDistributionService::RANDOM, PrizeDistributionService::FIXED], true)
             ? $location['distribution_mode_override'] : (string) $this->settings->get('campaign_prize_mode', PrizeDistributionService::RANDOM);
         if (!in_array($mode, [PrizeDistributionService::RANDOM, PrizeDistributionService::FIXED], true)) $mode = PrizeDistributionService::RANDOM;
-        $baseStock = $this->stockFor((int) $location['id'], (int) $base['id'], $date);
+        $bonusGiftId = GiftProbabilityService::draw($analysis); $fixed = [];
+        if ($mode === PrizeDistributionService::FIXED) {
+            $fixed = $this->nextFixedPosition((int) $location['id'], $analysis); $bonusGiftId = $fixed['gift_id'] !== null ? (int) $fixed['gift_id'] : null;
+            if (!empty($fixed['base_gift_id']) && (int)$fixed['base_gift_id'] !== (int)$base['gift_id']) $base=$this->physicalGift((int)$fixed['base_gift_id']);
+        }
+        $baseStock = $this->stockFor((int) $location['id'], (int) $base['gift_id'], $date);
         if (!$baseStock || (int) $baseStock['remaining_stock'] < 1) throw new SpinException('INVENTORY_UNAVAILABLE', 'Le cadeau garanti est épuisé dans ce point de vente.', 409);
-        $outcome = PrizeDistributionService::randomOutcome(); $fixed = [];
-        if ($mode === PrizeDistributionService::FIXED) { $fixed = $this->nextFixedPosition((int) $location['id']); $outcome = $fixed['outcome']; }
         $awards = [$base + ['quantity' => 1, 'stock_id' => $baseStock['id']]]; $wheel = $base;
-        if ($outcome !== 'base') {
-            $bonus = $outcome === 'apron' ? $apron : $trivet;
-            $bonusStock = $this->stockFor((int) $location['id'], (int) $bonus['id'], $date);
+        if ($bonusGiftId !== null) {
+            $bonus = null; foreach ($analysis['bonuses'] as $candidate) if ((int) $candidate['gift_id'] === $bonusGiftId) { $bonus=$candidate; break; }
+            if (!$bonus && $mode===PrizeDistributionService::FIXED) $bonus=$this->physicalGift($bonusGiftId);
+            if (!$bonus) throw new SpinException('PRIZE_CONFIGURATION_INCOMPLETE', 'Le cadeau bonus n’est plus configuré.', 503);
+            $bonusStock = $this->stockFor((int) $location['id'], (int) $bonus['gift_id'], $date);
             if (!$bonusStock || (int) $bonusStock['remaining_stock'] < 1) {
                 if ($mode === PrizeDistributionService::FIXED) throw new SpinException('INVENTORY_UNAVAILABLE', 'Le bonus requis par le lot garanti est épuisé.', 409);
             } else { $awards[] = $bonus + ['quantity' => 1, 'stock_id' => $bonusStock['id']]; $wheel = $bonus; }
         }
         return ['result'=>'winner','mode'=>$mode,'wheel_gift'=>$wheel,'awards'=>$awards,'fixed_position_id'=>$fixed['position_id']??null,'fixed_batch_id'=>$fixed['batch_id']??null];
-    }
-
-    private function configuredGift(string $setting): array
-    {
-        $stmt = $this->pdo->prepare('SELECT id,name,image_path FROM gifts WHERE id=? AND active=1 AND is_no_prize=0');
-        $stmt->execute([(int) $this->settings->get($setting, 0)]); $gift = $stmt->fetch();
-        if (!$gift) throw new SpinException('PRIZE_CONFIGURATION_INCOMPLETE', 'La configuration des cadeaux est incomplète.', 503);
-        return $gift;
     }
 
     private function stockFor(int $locationId, int $giftId, string $date): array|false
@@ -147,14 +146,22 @@ final class SpinService
         $stmt->execute([$locationId, $giftId, $date]); return $stmt->fetch();
     }
 
-    private function nextFixedPosition(int $locationId): array
+    private function physicalGift(int $giftId): array
     {
-        $stmt = $this->pdo->prepare("SELECT p.id position_id,p.outcome,b.id batch_id FROM fixed_batches b JOIN fixed_batch_positions p ON p.batch_id=b.id WHERE b.location_id=? AND b.status='active' AND p.consumed_at IS NULL ORDER BY p.position_number LIMIT 1 FOR UPDATE");
+        $stmt=$this->pdo->prepare('SELECT id,id gift_id,name,image_path FROM gifts WHERE id=? AND is_no_prize=0');$stmt->execute([$giftId]);$gift=$stmt->fetch();if(!$gift)throw new SpinException('PRIZE_CONFIGURATION_INCOMPLETE','Un cadeau figé dans le lot n’existe plus.',503);return$gift;
+    }
+
+    private function nextFixedPosition(int $locationId, array $analysis): array
+    {
+        $stmt = $this->pdo->prepare("SELECT p.id position_id,p.gift_id,b.id batch_id,JSON_UNQUOTE(JSON_EXTRACT(b.configuration_snapshot,'$.guaranteed_gift_id')) base_gift_id FROM fixed_batches b JOIN fixed_batch_positions p ON p.batch_id=b.id WHERE b.location_id=? AND b.status='active' AND p.consumed_at IS NULL ORDER BY p.position_number LIMIT 1 FOR UPDATE");
         $stmt->execute([$locationId]); $position = $stmt->fetch(); if ($position) return $position;
+        try { $sequence=GiftProbabilityService::fixedSequence($analysis); }
+        catch (\RuntimeException $e) { throw new SpinException('FIXED_BATCH_TOO_LARGE',$e->getMessage(),422); }
         $number = $this->pdo->prepare('SELECT COALESCE(MAX(batch_number),0)+1 FROM fixed_batches WHERE location_id=?'); $number->execute([$locationId]);
-        $this->pdo->prepare("INSERT INTO fixed_batches (location_id,batch_number,status,created_at,updated_at) VALUES (?,?,'active',NOW(),NOW())")->execute([$locationId,(int)$number->fetchColumn()]);
-        $batchId=(int)$this->pdo->lastInsertId(); $insert=$this->pdo->prepare('INSERT INTO fixed_batch_positions (batch_id,position_number,outcome,created_at) VALUES (?,?,?,NOW())');
-        foreach(PrizeDistributionService::shuffledBatch() as $index=>$outcome) $insert->execute([$batchId,$index+1,$outcome]);
+        $snapshot=json_encode(['scale'=>$analysis['scale'],'guaranteed_gift_id'=>(int)$analysis['guaranteed']['gift_id'],'quotas'=>$analysis['quotas']],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR);
+        $this->pdo->prepare("INSERT INTO fixed_batches (location_id,batch_number,configuration_version,batch_length,configuration_snapshot,status,created_at,updated_at) VALUES (?,?,?,?,?,'active',NOW(),NOW())")->execute([$locationId,(int)$number->fetchColumn(),(int)$this->settings->get('gift_probability_config_version',0),count($sequence),$snapshot]);
+        $batchId=(int)$this->pdo->lastInsertId(); $insert=$this->pdo->prepare('INSERT INTO fixed_batch_positions (batch_id,position_number,outcome,gift_id,created_at) VALUES (?,?,?,?,NOW())');
+        foreach($sequence as $index=>$giftId) $insert->execute([$batchId,$index+1,$giftId===null?'base':'bonus',$giftId]);
         $stmt->execute([$locationId]); return $stmt->fetch() ?: throw new SpinException('SERVER_ERROR','Impossible de créer le lot garanti.',500);
     }
 

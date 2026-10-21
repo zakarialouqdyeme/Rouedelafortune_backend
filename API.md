@@ -55,7 +55,7 @@ Réponse gagnante :
     "spin_id": 125,
     "location_id": 5,
     "result": "winner",
-    "distribution_mode": "fixed_quota_20",
+    "distribution_mode": "fixed_quota",
     "gift": {"id": 8, "gift_id": 8, "name": "Tablier", "image_url": null},
     "awards": [
       {"gift_id": 7, "id": 7, "name": "Boîte plastique", "image_url": null, "quantity": 1},
@@ -66,13 +66,15 @@ Réponse gagnante :
 }
 ```
 
-`gift` est le segment à animer. `awards` est la liste physique complète. Après activation du nouveau système, toute participation réussie reçoit la boîte et éventuellement un seul bonus. Avant sa configuration explicite, l’ancien contrat pondéré reste actif et les clients existants peuvent encore omettre le point de vente.
+`gift` est le segment à animer. `awards` est la liste physique complète. Après activation du nouveau système, toute participation réussie reçoit le cadeau configuré comme `guaranteed` et éventuellement un seul cadeau `bonus`. Les noms, identifiants et fractions ne sont jamais codés en dur. Avant sa configuration explicite, l’ancien contrat pondéré reste actif et les clients existants peuvent encore omettre le point de vente.
 
 ## Modes
 
-- `random_probability` : tablier 1–5, sous-plat 6–15, base seule 16–100 sur un tirage cryptographiquement sûr. Un bonus épuisé devient base seule.
-- `fixed_quota_20` : permutation persistée de 17 bases, 1 tablier et 2 sous-plats par point de vente. Un bonus requis mais épuisé renvoie `INVENTORY_UNAVAILABLE` sans consommer la position ni le téléphone.
+- `random_probability` : les fractions `X/Y` actives sont réduites, converties en plages entières disjointes sur leur PPCM, puis un unique `random_int(1, PPCM)` choisit au plus un bonus. Le reliquat est « cadeau garanti seul ». Un bonus épuisé devient base seule sans modifier les autres plages.
+- `fixed_quota` : le PPCM des dénominateurs simplifiés définit la longueur exacte du lot. Le quota de chaque bonus est `numérateur × longueur / dénominateur`. La permutation et chaque position sont persistées par point de vente. Un bonus requis mais épuisé renvoie `INVENTORY_UNAVAILABLE` sans consommer la position ni le téléphone. Un lot commencé conserve son instantané après toute modification de configuration.
 - `legacy_weighted` : uniquement pour compatibilité tant que la nouvelle configuration n’est pas activée et pour l’historique.
+
+`GET /api/wheel` accepte facultativement `site=CODE` ou `location_id=ID` afin de représenter les résultats actifs de la configuration effective du point de vente. Les fractions, stocks et positions futures ne sont pas exposés.
 
 ## Principales erreurs
 
@@ -86,6 +88,7 @@ Réponse gagnante :
 | 409 | `PHONE_ALREADY_PLAYED` | Téléphone déjà utilisé globalement |
 | 409 | `LOCATION_MISMATCH` | Code et identifiant incompatibles |
 | 409 | `INVENTORY_UNAVAILABLE` | Stock requis indisponible |
+| 422 | `FIXED_BATCH_TOO_LARGE` | PPCM supérieur à la limite configurée |
 | 415 | `UNSUPPORTED_MEDIA_TYPE` | JSON Content-Type absent |
 | 422 | `VALIDATION_ERROR` | Nom ou téléphone invalide |
 | 422 | `INVALID_LOCATION_LINK` | Format de code invalide |

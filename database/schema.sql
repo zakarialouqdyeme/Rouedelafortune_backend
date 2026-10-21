@@ -5,6 +5,7 @@ DROP TABLE IF EXISTS admin_audit_logs;
 DROP TABLE IF EXISTS fixed_batch_positions;
 DROP TABLE IF EXISTS fixed_batches;
 DROP TABLE IF EXISTS spin_awards;
+DROP TABLE IF EXISTS gift_probability_rules;
 DROP TABLE IF EXISTS winners;
 DROP TABLE IF EXISTS spins;
 DROP TABLE IF EXISTS participations;
@@ -44,7 +45,8 @@ CREATE TABLE locations (
     slug VARCHAR(191) NOT NULL,
     web_link_code VARCHAR(64) NOT NULL,
     active TINYINT(1) NOT NULL DEFAULT 1,
-    distribution_mode_override ENUM('random_probability','fixed_quota_20') NULL,
+    distribution_mode_override ENUM('random_probability','fixed_quota') NULL,
+    probability_rules_override TINYINT(1) NOT NULL DEFAULT 0,
     created_at DATETIME NOT NULL,
     updated_at DATETIME NOT NULL,
     UNIQUE KEY uq_locations_slug (slug),
@@ -65,6 +67,25 @@ CREATE TABLE gifts (
     updated_at DATETIME NOT NULL,
     KEY idx_gifts_wheel (active, display_order),
     CONSTRAINT chk_gift_weight CHECK (probability_weight > 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE gift_probability_rules (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    location_id BIGINT UNSIGNED NULL,
+    gift_id BIGINT UNSIGNED NOT NULL,
+    campaign_role ENUM('guaranteed','bonus','disabled') NOT NULL DEFAULT 'disabled',
+    numerator INT UNSIGNED NOT NULL DEFAULT 0,
+    denominator INT UNSIGNED NOT NULL DEFAULT 1,
+    active TINYINT(1) NOT NULL DEFAULT 0,
+    scope_location_id BIGINT UNSIGNED GENERATED ALWAYS AS (COALESCE(location_id,0)) STORED,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    UNIQUE KEY uq_probability_scope_gift (scope_location_id,gift_id),
+    KEY idx_probability_location (location_id),
+    KEY idx_probability_gift (gift_id),
+    CONSTRAINT fk_probability_location FOREIGN KEY (location_id) REFERENCES locations(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_probability_gift FOREIGN KEY (gift_id) REFERENCES gifts(id) ON DELETE RESTRICT,
+    CONSTRAINT chk_probability_fraction CHECK (numerator <= denominator AND denominator > 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE participants (
@@ -196,6 +217,9 @@ CREATE TABLE fixed_batches (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     location_id BIGINT UNSIGNED NOT NULL,
     batch_number BIGINT UNSIGNED NOT NULL,
+    configuration_version BIGINT UNSIGNED NULL,
+    batch_length INT UNSIGNED NULL,
+    configuration_snapshot JSON NULL,
     status ENUM('active','completed','cancelled') NOT NULL DEFAULT 'active',
     completed_at DATETIME NULL,
     created_at DATETIME NOT NULL,
@@ -208,8 +232,9 @@ CREATE TABLE fixed_batches (
 CREATE TABLE fixed_batch_positions (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     batch_id BIGINT UNSIGNED NOT NULL,
-    position_number TINYINT UNSIGNED NOT NULL,
-    outcome ENUM('base','apron','trivet') NOT NULL,
+    position_number INT UNSIGNED NOT NULL,
+    outcome ENUM('base','apron','trivet','bonus') NOT NULL,
+    gift_id BIGINT UNSIGNED NULL,
     spin_id BIGINT UNSIGNED NULL,
     consumed_at DATETIME NULL,
     created_at DATETIME NOT NULL,
@@ -217,7 +242,8 @@ CREATE TABLE fixed_batch_positions (
     UNIQUE KEY uq_fixed_position_spin (spin_id),
     CONSTRAINT fk_fixed_position_batch FOREIGN KEY (batch_id) REFERENCES fixed_batches(id) ON DELETE RESTRICT,
     CONSTRAINT fk_fixed_position_spin FOREIGN KEY (spin_id) REFERENCES spins(id) ON DELETE RESTRICT,
-    CONSTRAINT chk_fixed_position CHECK (position_number BETWEEN 1 AND 20)
+    CONSTRAINT fk_fixed_position_gift FOREIGN KEY (gift_id) REFERENCES gifts(id) ON DELETE RESTRICT,
+    CONSTRAINT chk_fixed_position CHECK (position_number > 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE admin_audit_logs (

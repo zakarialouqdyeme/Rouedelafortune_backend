@@ -10,9 +10,8 @@ INSERT INTO settings (setting_key, setting_value, updated_at) VALUES
 ('primary_color', '#0f766e', NOW()),
 ('web_frontend_base_url', 'https://zackmesh.com/rouedelafortune_app_web/', NOW()),
 ('campaign_prize_mode', 'random_probability', NOW()),
-('guaranteed_base_gift_id', '', NOW()),
-('apron_bonus_gift_id', '', NOW()),
-('trivet_bonus_gift_id', '', NOW()),
+('gift_probability_config_version', '0', NOW()),
+('fixed_max_batch_size', '10000', NOW()),
 ('prize_system_configured', '0', NOW());
 
 INSERT INTO locations (name,slug,web_link_code,active,created_at,updated_at) VALUES

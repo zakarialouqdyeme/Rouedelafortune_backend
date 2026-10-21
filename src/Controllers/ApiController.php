@@ -6,6 +6,7 @@ use App\Database\Connection;
 use App\Helpers\JsonResponse;
 use App\Services\PhoneNormalizer;
 use App\Services\LocationService;
+use App\Services\GiftProbabilityService;
 use App\Services\SettingService;
 use App\Services\SpinException;
 use App\Services\SpinService;
@@ -27,11 +28,10 @@ final class ApiController
     public function wheel(): never
     {
         if ($this->settings->bool('prize_system_configured', false)) {
-            $ids = array_values(array_unique(array_map('intval', [
-                $this->settings->get('guaranteed_base_gift_id', 0), $this->settings->get('apron_bonus_gift_id', 0), $this->settings->get('trivet_bonus_gift_id', 0),
-            ])));
-            $stmt = $this->pdo->prepare('SELECT id,name,image_path,display_order FROM gifts WHERE active=1 AND id IN (?,?,?) ORDER BY display_order,id');
-            $stmt->execute(array_pad($ids, 3, 0));
+            $locationId=null;try{if(!empty($_GET['site']))$locationId=(int)(new LocationService($this->pdo,$this->settings))->resolveCode((string)$_GET['site'])['id'];elseif(!empty($_GET['location_id']))$locationId=(int)(new LocationService($this->pdo,$this->settings))->resolveId((int)$_GET['location_id'])['id'];}catch(SpinException $e){JsonResponse::error($e->errorCode,$e->getMessage(),$e->httpStatus);}
+            $rules=(new GiftProbabilityService($this->pdo,$this->settings))->effectiveRules($locationId);$ids=[];foreach($rules as$rule)if((bool)$rule['active']&&($rule['campaign_role']==='guaranteed'||($rule['campaign_role']==='bonus'&&(int)$rule['numerator']>0)))$ids[]=(int)$rule['gift_id'];if($locationId){$frozen=$this->pdo->prepare("SELECT DISTINCT p.gift_id,JSON_UNQUOTE(JSON_EXTRACT(b.configuration_snapshot,'$.guaranteed_gift_id')) base_gift_id FROM fixed_batches b LEFT JOIN fixed_batch_positions p ON p.batch_id=b.id AND p.consumed_at IS NULL WHERE b.location_id=? AND b.status='active'");$frozen->execute([$locationId]);foreach($frozen->fetchAll()as$row){if($row['gift_id']!==null)$ids[]=(int)$row['gift_id'];if(!empty($row['base_gift_id']))$ids[]=(int)$row['base_gift_id'];}}$ids=array_values(array_unique($ids));if(!$ids)JsonResponse::error('PRIZE_CONFIGURATION_INCOMPLETE','La configuration des cadeaux est incomplète.',503);$placeholders=implode(',',array_fill(0,count($ids),'?'));
+            $stmt = $this->pdo->prepare("SELECT id,name,image_path,display_order FROM gifts WHERE active=1 AND id IN ($placeholders) ORDER BY display_order,id");
+            $stmt->execute($ids);
         } else {
             $stmt = $this->pdo->query('SELECT id,name,image_path,display_order FROM gifts WHERE active=1 ORDER BY display_order,id');
         }
