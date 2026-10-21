@@ -45,8 +45,8 @@ Do not place `config/config.php` in source control. Delete or deny web access to
 
 ## URL map
 
-- API: `/api/wheel`, `/api/check-phone`, `/api/spin`
-- Admin: `/admin`, `/admin/gifts`, `/admin/stock`, `/admin/participants`, `/admin/winners`, `/admin/spins`, `/admin/devices`, `/admin/statistics`, `/admin/admins`, `/admin/settings`
+- API: `/api/wheel`, `/api/locations`, `/api/locations/resolve?site=…`, `/api/check-phone`, `/api/spin`
+- Admin: `/admin`, `/admin/locations`, `/admin/gifts`, `/admin/stock`, `/admin/participants`, `/admin/winners`, `/admin/spins`, `/admin/devices`, `/admin/statistics`, `/admin/admins`, `/admin/settings`
 
 See [API.md](API.md) for Android integration contracts and error handling.
 
@@ -57,6 +57,17 @@ See [API.md](API.md) for Android integration contracts and error handling.
 The spin runs as one InnoDB transaction. Eligible daily stock rows are locked with `FOR UPDATE`, weighted selection uses `random_int()`, stock decrement has a positive-stock guard, and spin/winner/completion changes commit together. Any error rolls the whole transaction back.
 
 Cancelling a winner does not return inventory automatically, because the physical prize’s custody may be ambiguous. Adjust stock explicitly on the daily stock page if business staff confirms the item was returned.
+
+## Mise à niveau d’une production existante (Hostinger)
+
+1. Sauvegardez les fichiers et exportez la base depuis hPanel/phpMyAdmin. Activez une courte fenêtre de maintenance pour éviter un spin pendant la migration.
+2. Téléversez le code en conservant `config/config.php`, `public/uploads/` et `storage/`.
+3. Exécutez une seule fois `database/migrations/2026_10_21_multi_location_prizes.sql` dans phpMyAdmin. Ce script est additif : il ne supprime aucune table et conserve gagnants, participants, cadeaux et ancien stock global.
+4. Ouvrez **Paramètres**. Configurez l’URL HTTPS de l’application Web, la boîte plastique, le tablier, le sous-plat et le mode global, puis enregistrez. Cette étape active explicitement le nouveau mécanisme ; jusque-là l’ancien tirage pondéré reste utilisé.
+5. Ouvrez **Stock journalier** et renseignez séparément les trois cadeaux pour chaque point de vente et chaque date. L’ancien stock global n’est jamais copié silencieusement vers les magasins.
+6. Vérifiez les dix liens dans **Points de vente**, testez `/api/locations`, la résolution d’un lien, puis effectuez un spin de staging. Réactivez ensuite la campagne.
+
+Les liens ont toujours la forme `web_frontend_base_url + ?site= + rawurlencode(web_link_code)`, par exemple `https://zackmesh.com/rouedelafortune_app_web/?site=CODE`. Modifier l’URL de base ne modifie ni le magasin ni son code.
 
 ## Security notes
 

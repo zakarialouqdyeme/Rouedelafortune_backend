@@ -2,6 +2,9 @@ SET NAMES utf8mb4;
 SET FOREIGN_KEY_CHECKS = 0;
 
 DROP TABLE IF EXISTS admin_audit_logs;
+DROP TABLE IF EXISTS fixed_batch_positions;
+DROP TABLE IF EXISTS fixed_batches;
+DROP TABLE IF EXISTS spin_awards;
 DROP TABLE IF EXISTS winners;
 DROP TABLE IF EXISTS spins;
 DROP TABLE IF EXISTS participations;
@@ -9,6 +12,7 @@ DROP TABLE IF EXISTS gift_daily_stock;
 DROP TABLE IF EXISTS devices;
 DROP TABLE IF EXISTS participants;
 DROP TABLE IF EXISTS gifts;
+DROP TABLE IF EXISTS locations;
 DROP TABLE IF EXISTS settings;
 DROP TABLE IF EXISTS admins;
 
@@ -32,6 +36,20 @@ CREATE TABLE settings (
     setting_value TEXT NULL,
     updated_at DATETIME NOT NULL,
     UNIQUE KEY uq_settings_key (setting_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE locations (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(160) NOT NULL,
+    slug VARCHAR(191) NOT NULL,
+    web_link_code VARCHAR(64) NOT NULL,
+    active TINYINT(1) NOT NULL DEFAULT 1,
+    distribution_mode_override ENUM('random_probability','fixed_quota_20') NULL,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    UNIQUE KEY uq_locations_slug (slug),
+    UNIQUE KEY uq_locations_web_link_code (web_link_code),
+    KEY idx_locations_active_name (active,name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE gifts (
@@ -77,14 +95,17 @@ CREATE TABLE devices (
 CREATE TABLE gift_daily_stock (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     gift_id BIGINT UNSIGNED NOT NULL,
+    location_id BIGINT UNSIGNED NULL,
     stock_date DATE NOT NULL,
     initial_stock INT UNSIGNED NOT NULL DEFAULT 0,
     remaining_stock INT UNSIGNED NOT NULL DEFAULT 0,
     created_at DATETIME NOT NULL,
     updated_at DATETIME NOT NULL,
-    UNIQUE KEY uq_gift_stock_date (gift_id, stock_date),
+    UNIQUE KEY uq_location_gift_stock_date (location_id, gift_id, stock_date),
+    KEY idx_stock_gift (gift_id),
     KEY idx_stock_date (stock_date),
     CONSTRAINT fk_stock_gift FOREIGN KEY (gift_id) REFERENCES gifts(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_stock_location FOREIGN KEY (location_id) REFERENCES locations(id) ON DELETE RESTRICT,
     CONSTRAINT chk_stock_remaining CHECK (remaining_stock <= initial_stock)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -94,6 +115,7 @@ CREATE TABLE participations (
     phone_normalized VARCHAR(20) NOT NULL,
     status ENUM('reserved','completed','cancelled') NOT NULL DEFAULT 'reserved',
     device_id BIGINT UNSIGNED NULL,
+    location_id BIGINT UNSIGNED NULL,
     reserved_at DATETIME NOT NULL,
     completed_at DATETIME NULL,
     cancelled_at DATETIME NULL,
@@ -104,7 +126,8 @@ CREATE TABLE participations (
     KEY idx_participations_phone (phone_normalized),
     KEY idx_participations_status_date (status, created_at),
     CONSTRAINT fk_participation_participant FOREIGN KEY (participant_id) REFERENCES participants(id) ON DELETE RESTRICT,
-    CONSTRAINT fk_participation_device FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE SET NULL
+    CONSTRAINT fk_participation_device FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE SET NULL,
+    CONSTRAINT fk_participation_location FOREIGN KEY (location_id) REFERENCES locations(id) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE spins (
@@ -112,8 +135,10 @@ CREATE TABLE spins (
     participant_id BIGINT UNSIGNED NOT NULL,
     participation_id BIGINT UNSIGNED NOT NULL,
     device_id BIGINT UNSIGNED NULL,
+    location_id BIGINT UNSIGNED NULL,
     gift_id BIGINT UNSIGNED NULL,
     result ENUM('winner','no_prize','rejected') NOT NULL,
+    distribution_mode VARCHAR(32) NULL,
     ip_address VARCHAR(45) NULL,
     user_agent VARCHAR(500) NULL,
     created_at DATETIME NOT NULL,
@@ -123,7 +148,8 @@ CREATE TABLE spins (
     CONSTRAINT fk_spin_participant FOREIGN KEY (participant_id) REFERENCES participants(id) ON DELETE RESTRICT,
     CONSTRAINT fk_spin_participation FOREIGN KEY (participation_id) REFERENCES participations(id) ON DELETE RESTRICT,
     CONSTRAINT fk_spin_device FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE SET NULL,
-    CONSTRAINT fk_spin_gift FOREIGN KEY (gift_id) REFERENCES gifts(id) ON DELETE SET NULL
+    CONSTRAINT fk_spin_gift FOREIGN KEY (gift_id) REFERENCES gifts(id) ON DELETE SET NULL,
+    CONSTRAINT fk_spin_location FOREIGN KEY (location_id) REFERENCES locations(id) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE winners (
@@ -131,6 +157,7 @@ CREATE TABLE winners (
     spin_id BIGINT UNSIGNED NOT NULL,
     participant_id BIGINT UNSIGNED NOT NULL,
     gift_id BIGINT UNSIGNED NOT NULL,
+    location_id BIGINT UNSIGNED NULL,
     reference_code VARCHAR(40) NOT NULL,
     status ENUM('won','confirmed','collected','cancelled') NOT NULL DEFAULT 'won',
     won_at DATETIME NOT NULL,
@@ -145,7 +172,52 @@ CREATE TABLE winners (
     KEY idx_winners_gift (gift_id),
     CONSTRAINT fk_winner_spin FOREIGN KEY (spin_id) REFERENCES spins(id) ON DELETE RESTRICT,
     CONSTRAINT fk_winner_participant FOREIGN KEY (participant_id) REFERENCES participants(id) ON DELETE RESTRICT,
-    CONSTRAINT fk_winner_gift FOREIGN KEY (gift_id) REFERENCES gifts(id) ON DELETE RESTRICT
+    CONSTRAINT fk_winner_gift FOREIGN KEY (gift_id) REFERENCES gifts(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_winner_location FOREIGN KEY (location_id) REFERENCES locations(id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE spin_awards (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    spin_id BIGINT UNSIGNED NOT NULL,
+    gift_id BIGINT UNSIGNED NOT NULL,
+    quantity INT UNSIGNED NOT NULL DEFAULT 1,
+    collection_status ENUM('pending','collected','cancelled') NOT NULL DEFAULT 'pending',
+    collected_at DATETIME NULL,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    UNIQUE KEY uq_spin_award_gift (spin_id,gift_id),
+    KEY idx_awards_gift_status (gift_id,collection_status),
+    CONSTRAINT fk_award_spin FOREIGN KEY (spin_id) REFERENCES spins(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_award_gift FOREIGN KEY (gift_id) REFERENCES gifts(id) ON DELETE RESTRICT,
+    CONSTRAINT chk_award_quantity CHECK (quantity > 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE fixed_batches (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    location_id BIGINT UNSIGNED NOT NULL,
+    batch_number BIGINT UNSIGNED NOT NULL,
+    status ENUM('active','completed','cancelled') NOT NULL DEFAULT 'active',
+    completed_at DATETIME NULL,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    UNIQUE KEY uq_location_batch_number (location_id,batch_number),
+    KEY idx_fixed_batch_active (location_id,status),
+    CONSTRAINT fk_fixed_batch_location FOREIGN KEY (location_id) REFERENCES locations(id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE fixed_batch_positions (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    batch_id BIGINT UNSIGNED NOT NULL,
+    position_number TINYINT UNSIGNED NOT NULL,
+    outcome ENUM('base','apron','trivet') NOT NULL,
+    spin_id BIGINT UNSIGNED NULL,
+    consumed_at DATETIME NULL,
+    created_at DATETIME NOT NULL,
+    UNIQUE KEY uq_batch_position (batch_id,position_number),
+    UNIQUE KEY uq_fixed_position_spin (spin_id),
+    CONSTRAINT fk_fixed_position_batch FOREIGN KEY (batch_id) REFERENCES fixed_batches(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_fixed_position_spin FOREIGN KEY (spin_id) REFERENCES spins(id) ON DELETE RESTRICT,
+    CONSTRAINT chk_fixed_position CHECK (position_number BETWEEN 1 AND 20)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE admin_audit_logs (

@@ -11,6 +11,8 @@ use App\Middleware\AdminMiddleware;
 use App\Repositories\WinnerRepository;
 use App\Services\AuditService;
 use App\Services\CsvService;
+use App\Services\LocationService;
+use App\Services\PrizeDistributionService;
 use App\Services\SettingService;
 use App\Services\UploadService;
 use App\Validation\Validator;
@@ -69,13 +71,13 @@ final class AdminController
             (SELECT COUNT(*) FROM participations WHERE DATE(created_at)=CURRENT_DATE AND status='completed') participations_today,
             (SELECT COUNT(*) FROM winners WHERE DATE(won_at)=CURRENT_DATE AND status<>'cancelled') winners_today,
             (SELECT COUNT(*) FROM spins WHERE DATE(created_at)=CURRENT_DATE AND result='no_prize') no_prize_today,
-            (SELECT COUNT(*) FROM winners WHERE status<>'cancelled') distributed,
+            (SELECT COALESCE(SUM(sa.quantity),0) FROM spin_awards sa JOIN winners aw ON aw.spin_id=sa.spin_id WHERE aw.status<>'cancelled') distributed,
             (SELECT COALESCE(SUM(remaining_stock),0) FROM gift_daily_stock WHERE stock_date=CURRENT_DATE) remaining,
             (SELECT COUNT(*) FROM winners WHERE status='collected') collected")->fetch();
-        $stock = $this->pdo->query("SELECT g.name,s.initial_stock,s.remaining_stock FROM gift_daily_stock s JOIN gifts g ON g.id=s.gift_id WHERE s.stock_date=CURRENT_DATE ORDER BY g.display_order")->fetchAll();
-        $recentWinners = $this->pdo->query("SELECT w.reference_code,w.status,w.won_at,p.full_name,g.name gift_name FROM winners w JOIN participants p ON p.id=w.participant_id JOIN gifts g ON g.id=w.gift_id ORDER BY w.won_at DESC LIMIT 8")->fetchAll();
+        $stock = $this->pdo->query("SELECT g.name,SUM(s.initial_stock) initial_stock,SUM(s.remaining_stock) remaining_stock FROM gift_daily_stock s JOIN gifts g ON g.id=s.gift_id WHERE s.stock_date=CURRENT_DATE GROUP BY g.id,g.name,g.display_order ORDER BY g.display_order")->fetchAll();
+        $recentWinners = $this->pdo->query("SELECT w.reference_code,w.status,w.won_at,p.full_name,COALESCE(a.awards,g.name) gift_name FROM winners w JOIN participants p ON p.id=w.participant_id JOIN gifts g ON g.id=w.gift_id LEFT JOIN (SELECT sa.spin_id,GROUP_CONCAT(CONCAT(ga.name,' ×',sa.quantity) ORDER BY sa.id SEPARATOR ' + ') awards FROM spin_awards sa JOIN gifts ga ON ga.id=sa.gift_id GROUP BY sa.spin_id)a ON a.spin_id=w.spin_id ORDER BY w.won_at DESC LIMIT 8")->fetchAll();
         $recentSpins = $this->pdo->query("SELECT s.id,s.result,s.created_at,p.full_name,g.name gift_name FROM spins s JOIN participants p ON p.id=s.participant_id LEFT JOIN gifts g ON g.id=s.gift_id ORDER BY s.created_at DESC LIMIT 8")->fetchAll();
-        $topGifts = $this->pdo->query("SELECT g.name,COUNT(*) total FROM winners w JOIN gifts g ON g.id=w.gift_id WHERE w.status<>'cancelled' GROUP BY g.id,g.name ORDER BY total DESC LIMIT 5")->fetchAll();
+        $topGifts = $this->pdo->query("SELECT g.name,SUM(sa.quantity) total FROM spin_awards sa JOIN gifts g ON g.id=sa.gift_id JOIN winners w ON w.spin_id=sa.spin_id WHERE w.status<>'cancelled' GROUP BY g.id,g.name ORDER BY total DESC LIMIT 5")->fetchAll();
         View::render('admin/dashboard', compact('metrics','stock','recentWinners','recentSpins','topGifts') + ['title' => 'Tableau de bord', 'subtitle' => 'Vue d’ensemble de la campagne']);
     }
 
@@ -90,7 +92,7 @@ final class AdminController
             flash('success', 'Statut du cadeau mis à jour.');
             redirect('/admin/gifts');
         }
-        $gifts = $this->pdo->query("SELECT g.*,s.initial_stock,s.remaining_stock FROM gifts g LEFT JOIN gift_daily_stock s ON s.gift_id=g.id AND s.stock_date=CURRENT_DATE ORDER BY g.display_order,g.id")->fetchAll();
+        $gifts = $this->pdo->query("SELECT g.*,COALESCE(SUM(s.initial_stock),0) initial_stock,COALESCE(SUM(s.remaining_stock),0) remaining_stock FROM gifts g LEFT JOIN gift_daily_stock s ON s.gift_id=g.id AND s.stock_date=CURRENT_DATE GROUP BY g.id ORDER BY g.display_order,g.id")->fetchAll();
         View::render('admin/gifts', compact('gifts') + ['title' => 'Cadeaux']);
     }
 
@@ -168,28 +170,76 @@ final class AdminController
         AdminMiddleware::requireManager();
         $date = $_GET['date'] ?? $_POST['date'] ?? date('Y-m-d');
         if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) $date = date('Y-m-d');
+        $locations = $this->pdo->query('SELECT id,name FROM locations ORDER BY active DESC,name')->fetchAll();
+        $locationId = (int) ($_GET['location_id'] ?? $_POST['location_id'] ?? ($locations[0]['id'] ?? 0));
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $this->csrf(); $this->pdo->beginTransaction();
             try {
-                $find = $this->pdo->prepare('SELECT initial_stock,remaining_stock FROM gift_daily_stock WHERE gift_id=? AND stock_date=? FOR UPDATE');
-                $insert = $this->pdo->prepare('INSERT INTO gift_daily_stock (gift_id,stock_date,initial_stock,remaining_stock,created_at,updated_at) VALUES (?,?,?,?,NOW(),NOW())');
-                $update = $this->pdo->prepare('UPDATE gift_daily_stock SET initial_stock=?,remaining_stock=?,updated_at=NOW() WHERE gift_id=? AND stock_date=?');
+                (new LocationService($this->pdo, new SettingService($this->pdo)))->resolveId($locationId, true);
+                $find = $this->pdo->prepare('SELECT initial_stock,remaining_stock FROM gift_daily_stock WHERE location_id=? AND gift_id=? AND stock_date=? FOR UPDATE');
+                $insert = $this->pdo->prepare('INSERT INTO gift_daily_stock (location_id,gift_id,stock_date,initial_stock,remaining_stock,created_at,updated_at) VALUES (?,?,?,?,?,NOW(),NOW())');
+                $update = $this->pdo->prepare('UPDATE gift_daily_stock SET initial_stock=?,remaining_stock=?,updated_at=NOW() WHERE location_id=? AND gift_id=? AND stock_date=?');
                 foreach ((array) ($_POST['stock'] ?? []) as $giftId => $raw) {
                     $newInitial = filter_var($raw, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
                     if ($newInitial === false) throw new \RuntimeException('Les stocks doivent être des entiers positifs.');
-                    $find->execute([(int)$giftId,$date]); $row=$find->fetch();
+                    $find->execute([$locationId,(int)$giftId,$date]); $row=$find->fetch();
                     if ($row) {
                         $distributed=(int)$row['initial_stock']-(int)$row['remaining_stock'];
                         if ($newInitial < $distributed) throw new \RuntimeException("Le stock ne peut pas être inférieur aux {$distributed} cadeaux déjà distribués.");
-                        $update->execute([$newInitial,$newInitial-$distributed,(int)$giftId,$date]);
-                    } else $insert->execute([(int)$giftId,$date,$newInitial,$newInitial]);
+                        $update->execute([$newInitial,$newInitial-$distributed,$locationId,(int)$giftId,$date]);
+                    } else $insert->execute([$locationId,(int)$giftId,$date,$newInitial,$newInitial]);
                 }
-                $this->audit->log('stock_updated','stock',null,['date'=>$date]); $this->pdo->commit();
-                flash('success','Stock mis à jour en conservant les quantités déjà distribuées.'); redirect('/admin/stock?date='.$date);
+                $this->audit->log('stock_updated','stock',null,['date'=>$date,'location_id'=>$locationId]); $this->pdo->commit();
+                flash('success','Stock mis à jour en conservant les quantités déjà distribuées.'); redirect('/admin/stock?date='.$date.'&location_id='.$locationId);
             } catch (Throwable $e) { if($this->pdo->inTransaction())$this->pdo->rollBack(); flash('error',$e instanceof \RuntimeException?$e->getMessage():'Impossible de mettre à jour le stock.'); }
         }
-        $stmt=$this->pdo->prepare('SELECT g.id,g.name,COALESCE(s.initial_stock,0) initial_stock,COALESCE(s.remaining_stock,0) remaining_stock FROM gifts g LEFT JOIN gift_daily_stock s ON s.gift_id=g.id AND s.stock_date=? WHERE g.is_no_prize=0 ORDER BY g.display_order,g.id');$stmt->execute([$date]);$stocks=$stmt->fetchAll();
-        View::render('admin/stock',compact('date','stocks')+['title'=>'Stock journalier']);
+        $stmt=$this->pdo->prepare('SELECT g.id,g.name,COALESCE(s.initial_stock,0) initial_stock,COALESCE(s.remaining_stock,0) remaining_stock FROM gifts g LEFT JOIN gift_daily_stock s ON s.gift_id=g.id AND s.location_id=? AND s.stock_date=? WHERE g.is_no_prize=0 ORDER BY g.display_order,g.id');$stmt->execute([$locationId,$date]);$stocks=$stmt->fetchAll();
+        View::render('admin/stock',compact('date','stocks','locations','locationId')+['title'=>'Stock journalier']);
+    }
+
+    public function locations(): void
+    {
+        AdminMiddleware::requireManager();
+        $settings = new SettingService($this->pdo); $service = new LocationService($this->pdo, $settings);
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            $this->csrf(); $action=(string)($_POST['action']??'save'); $id=(int)($_POST['id']??0);
+            try {
+                $this->pdo->beginTransaction();
+                if ($action === 'regenerate') {
+                    $code=$service->createCode();$stmt=$this->pdo->prepare('UPDATE locations SET web_link_code=?,updated_at=NOW() WHERE id=?');$stmt->execute([$code,$id]);
+                    if(!$stmt->rowCount())throw new \RuntimeException('Point de vente introuvable.');
+                    $this->audit->log('location_link_regenerated','location',$id);flash('success','Le lien a été régénéré. L’ancien lien est désormais invalide.');
+                } elseif ($action === 'toggle') {
+                    $this->pdo->prepare('UPDATE locations SET active=NOT active,updated_at=NOW() WHERE id=?')->execute([$id]);$this->audit->log('location_toggled','location',$id);flash('success','Statut du point de vente mis à jour.');
+                } else {
+                    $name=trim((string)($_POST['name']??'')); if($name==='' || (function_exists('mb_strlen')?mb_strlen($name):strlen($name))>160)throw new \RuntimeException('Le nom est requis (160 caractères maximum).');
+                    $override=in_array($_POST['distribution_mode_override']??'', [PrizeDistributionService::RANDOM,PrizeDistributionService::FIXED],true)?$_POST['distribution_mode_override']:null;
+                    if($id){$this->pdo->prepare('UPDATE locations SET name=?,active=?,distribution_mode_override=?,updated_at=NOW() WHERE id=?')->execute([$name,isset($_POST['active'])?1:0,$override,$id]);$event='location_updated';}
+                    else{$slug=LocationService::slugify($name);$base=$slug;$n=2;while($this->slugExists($slug))$slug=$base.'-'.$n++;$this->pdo->prepare('INSERT INTO locations (name,slug,web_link_code,active,distribution_mode_override,created_at,updated_at) VALUES (?,?,?,?,?,NOW(),NOW())')->execute([$name,$slug,$service->createCode(),isset($_POST['active'])?1:0,$override]);$id=(int)$this->pdo->lastInsertId();$event='location_created';}
+                    $this->audit->log($event,'location',$id,['mode_override'=>$override]);flash('success','Point de vente enregistré.');
+                }
+                $this->pdo->commit();
+            } catch (Throwable $e) { if($this->pdo->inTransaction())$this->pdo->rollBack();flash('error',$e instanceof \RuntimeException?$e->getMessage():'Impossible de mettre à jour le point de vente.'); }
+            redirect('/admin/locations');
+        }
+        $rows=$this->pdo->query("SELECT l.*,COALESCE(st.remaining,0) remaining,COALESCE(x.spins_today,0) spins_today,COALESCE(x.spins_total,0) spins_total,fb.batch_number,fb.used_positions FROM locations l LEFT JOIN (SELECT location_id,SUM(remaining_stock) remaining FROM gift_daily_stock WHERE stock_date=CURRENT_DATE GROUP BY location_id) st ON st.location_id=l.id LEFT JOIN (SELECT location_id,SUM(DATE(created_at)=CURRENT_DATE) spins_today,COUNT(*) spins_total FROM spins WHERE location_id IS NOT NULL GROUP BY location_id)x ON x.location_id=l.id LEFT JOIN (SELECT b.location_id,b.batch_number,SUM(p.consumed_at IS NOT NULL) used_positions FROM fixed_batches b JOIN fixed_batch_positions p ON p.batch_id=b.id WHERE b.status='active' GROUP BY b.id,b.location_id,b.batch_number)fb ON fb.location_id=l.id ORDER BY l.name")->fetchAll();
+        foreach($rows as &$row)$row['public_url']=$service->publicUrl($row['web_link_code']);unset($row);
+        View::render('admin/locations',compact('rows')+['title'=>'Points de vente']);
+    }
+
+    public function location(): void
+    {
+        AdminMiddleware::requireManager();$id=(int)($_GET['id']??0);$settings=new SettingService($this->pdo);$service=new LocationService($this->pdo,$settings);
+        $stmt=$this->pdo->prepare("SELECT l.*,COALESCE(SUM(s.remaining_stock),0) remaining FROM locations l LEFT JOIN gift_daily_stock s ON s.location_id=l.id AND s.stock_date=CURRENT_DATE WHERE l.id=? GROUP BY l.id");$stmt->execute([$id]);$location=$stmt->fetch();if(!$location){http_response_code(404);exit('Point de vente introuvable.');}
+        $stats=$this->pdo->prepare("SELECT COUNT(*) spins,SUM(DATE(created_at)=CURRENT_DATE) spins_today FROM spins WHERE location_id=?");$stats->execute([$id]);$stats=$stats->fetch();
+        $batch=$this->pdo->prepare("SELECT b.batch_number,SUM(p.consumed_at IS NOT NULL) used_positions FROM fixed_batches b JOIN fixed_batch_positions p ON p.batch_id=b.id WHERE b.location_id=? AND b.status='active' GROUP BY b.id,b.batch_number LIMIT 1");$batch->execute([$id]);$batch=$batch->fetch();
+        $publicUrl=$service->publicUrl($location['web_link_code']);View::render('admin/location',compact('location','stats','batch','publicUrl')+['title'=>$location['name']]);
+    }
+
+    public function exportLocations(): never
+    {
+        AdminMiddleware::requireManager();$service=new LocationService($this->pdo,new SettingService($this->pdo));$rows=$this->pdo->query('SELECT name,slug,active,web_link_code FROM locations ORDER BY name')->fetchAll();
+        header('Content-Type: text/csv; charset=UTF-8');header('Content-Disposition: attachment; filename="points-de-vente-'.date('Y-m-d-His').'.csv"');header('Cache-Control: no-store');$out=fopen('php://output','wb');fwrite($out,"\xEF\xBB\xBF");fputcsv($out,['Point de vente','Slug','Statut','URL publique'],';');foreach($rows as$row)fputcsv($out,array_map([CsvService::class,'spreadsheetSafe'],[$row['name'],$row['slug'],$row['active']?'Actif':'Inactif',$service->publicUrl($row['web_link_code'])]),';');fclose($out);exit;
     }
 
     public function participants(): void
@@ -201,10 +251,10 @@ final class AdminController
             $id=(int)($_POST['participation_id']??0);$this->pdo->beginTransaction();
             try{$stmt=$this->pdo->prepare("UPDATE participations SET status='cancelled',cancelled_at=NOW(),updated_at=NOW() WHERE id=? AND status IN ('reserved','completed')");$stmt->execute([$id]);if($stmt->rowCount()!==1)throw new \RuntimeException('Participation déjà réinitialisée ou introuvable.');$this->audit->log('participation_reset','participation',$id);$this->pdo->commit();flash('success','Participation réinitialisée. L’historique a été conservé.');}catch(Throwable $e){if($this->pdo->inTransaction())$this->pdo->rollBack();flash('error',$e->getMessage());}redirect('/admin/participants');
         }
-        $p=new Paginator();$where=[];$args=[];$q=trim((string)($_GET['q']??''));if($q!==''){$where[]='(p.full_name LIKE ? OR p.phone_original LIKE ? OR p.phone_normalized LIKE ?)';$like="%{$q}%";array_push($args,$like,$like,$like);}if(!empty($_GET['date'])){$where[]='DATE(pa.created_at)=?';$args[]=$_GET['date'];}if(!empty($_GET['status'])){$where[]='pa.status=?';$args[]=$_GET['status'];}if(!empty($_GET['result'])){$where[]='s.result=?';$args[]=$_GET['result'];}$sqlWhere=$where?'WHERE '.implode(' AND ',$where):'';
+        $p=new Paginator();$where=[];$args=[];$q=trim((string)($_GET['q']??''));if($q!==''){$where[]='(p.full_name LIKE ? OR p.phone_original LIKE ? OR p.phone_normalized LIKE ?)';$like="%{$q}%";array_push($args,$like,$like,$like);}if(!empty($_GET['date'])){$where[]='DATE(pa.created_at)=?';$args[]=$_GET['date'];}if(!empty($_GET['status'])){$where[]='pa.status=?';$args[]=$_GET['status'];}if(!empty($_GET['result'])){$where[]='s.result=?';$args[]=$_GET['result'];}if(!empty($_GET['location_id'])){$where[]='pa.location_id=?';$args[]=(int)$_GET['location_id'];}$sqlWhere=$where?'WHERE '.implode(' AND ',$where):'';
         $count=$this->pdo->prepare("SELECT COUNT(*) FROM participations pa JOIN participants p ON p.id=pa.participant_id LEFT JOIN spins s ON s.participation_id=pa.id {$sqlWhere}");$count->execute($args);$total=(int)$count->fetchColumn();
-        $stmt=$this->pdo->prepare("SELECT pa.id participation_id,pa.status,pa.created_at played_at,p.full_name,p.phone_original,p.phone_normalized,s.result,g.name gift_name,d.name device_name,d.device_uuid FROM participations pa JOIN participants p ON p.id=pa.participant_id LEFT JOIN spins s ON s.participation_id=pa.id LEFT JOIN gifts g ON g.id=s.gift_id LEFT JOIN devices d ON d.id=pa.device_id {$sqlWhere} ORDER BY pa.created_at DESC LIMIT {$p->perPage} OFFSET {$p->offset()}");$stmt->execute($args);$rows=$stmt->fetchAll();
-        View::render('admin/participants',compact('rows','p','total')+['title'=>'Participants']);
+        $stmt=$this->pdo->prepare("SELECT pa.id participation_id,pa.status,pa.created_at played_at,p.full_name,p.phone_original,p.phone_normalized,s.result,g.name gift_name,d.name device_name,d.device_uuid,l.name location_name FROM participations pa JOIN participants p ON p.id=pa.participant_id LEFT JOIN spins s ON s.participation_id=pa.id LEFT JOIN gifts g ON g.id=s.gift_id LEFT JOIN devices d ON d.id=pa.device_id LEFT JOIN locations l ON l.id=pa.location_id {$sqlWhere} ORDER BY pa.created_at DESC LIMIT {$p->perPage} OFFSET {$p->offset()}");$stmt->execute($args);$rows=$stmt->fetchAll();$locations=$this->pdo->query('SELECT id,name FROM locations ORDER BY name')->fetchAll();
+        View::render('admin/participants',compact('rows','p','total','locations')+['title'=>'Participants']);
     }
 
     public function winners(): void
@@ -215,7 +265,8 @@ final class AdminController
         $total = $repository->count($_GET);
         $rows = $repository->paginated($_GET, $p->perPage, $p->offset());
         $gifts = $this->pdo->query('SELECT id,name FROM gifts WHERE is_no_prize=0 ORDER BY name')->fetchAll();
-        View::render('admin/winners',compact('rows','p','total','gifts')+['title'=>'Gagnants']);
+        $locations=$this->pdo->query('SELECT id,name FROM locations ORDER BY name')->fetchAll();
+        View::render('admin/winners',compact('rows','p','total','gifts','locations')+['title'=>'Gagnants']);
     }
 
     public function exportWinners(): never
@@ -234,14 +285,17 @@ final class AdminController
             throw new \RuntimeException('Impossible de générer le fichier CSV.');
         }
         fwrite($output, "\xEF\xBB\xBF");
-        fputcsv($output, ['Référence', 'Nom', 'Téléphone', 'Cadeau', 'Statut', 'Date du gain', 'Date de confirmation', 'Date de récupération', 'Appareil', 'ID gagnant', 'ID participation'], ';');
+        fputcsv($output, ['Référence','Participant','Téléphone','Point de vente','Résultat roue','Cadeaux attribués','Mode de tirage','Statut','Date du gain','Date de confirmation','Date de récupération','Appareil','ID gagnant','ID participation'], ';');
         $statuses = ['won' => 'Gagné', 'confirmed' => 'Confirmé', 'collected' => 'Récupéré', 'cancelled' => 'Annulé'];
         foreach ($rows as $row) {
             fputcsv($output, array_map([CsvService::class, 'spreadsheetSafe'], [
                 $row['reference_code'],
                 $row['full_name'],
                 $row['phone_original'],
+                $row['location_name'],
                 $row['gift_name'],
+                $row['awards'],
+                $row['distribution_mode'],
                 $statuses[$row['status']] ?? $row['status'],
                 $row['won_at'],
                 $row['confirmed_at'],
@@ -258,13 +312,13 @@ final class AdminController
     public function winner(): void
     {
         AdminMiddleware::requireLogin();$id=(int)($_GET['id']??$_POST['id']??0);
-        if($_SERVER['REQUEST_METHOD']==='POST'){$this->csrf();$action=$_POST['action']??'';$map=['confirm'=>['confirmed','confirmed_at',"status='won'"],'collect'=>['collected','collected_at',"status IN ('won','confirmed')"],'cancel'=>['cancelled','cancelled_at',"status IN ('won','confirmed')"]];if(isset($map[$action])){[$status,$dateCol,$allowed]=$map[$action];$stmt=$this->pdo->prepare("UPDATE winners SET status=?,{$dateCol}=NOW(),updated_at=NOW() WHERE id=? AND {$allowed}");$stmt->execute([$status,$id]);if($stmt->rowCount()){$this->audit->log('winner_'.$action,'winner',$id);flash('success','Statut du gagnant mis à jour.');}else flash('error','Cette action n’est pas autorisée ou a déjà été effectuée.');}redirect('/admin/winner?id='.$id);}
-        $stmt=$this->pdo->prepare('SELECT w.*,p.full_name,p.phone_original,p.phone_normalized,g.name gift_name,d.name device_name,d.device_uuid FROM winners w JOIN participants p ON p.id=w.participant_id JOIN gifts g ON g.id=w.gift_id JOIN spins s ON s.id=w.spin_id LEFT JOIN devices d ON d.id=s.device_id WHERE w.id=?');$stmt->execute([$id]);$winner=$stmt->fetch();if(!$winner){http_response_code(404);exit('Gagnant introuvable.');}View::render('admin/winner',compact('winner')+['title'=>'Détail du gagnant']);
+        if($_SERVER['REQUEST_METHOD']==='POST'){$this->csrf();$action=$_POST['action']??'';$map=['confirm'=>['confirmed','confirmed_at',"status='won'"],'collect'=>['collected','collected_at',"status IN ('won','confirmed')"],'cancel'=>['cancelled','cancelled_at',"status IN ('won','confirmed')"]];if(isset($map[$action])){[$status,$dateCol,$allowed]=$map[$action];$stmt=$this->pdo->prepare("UPDATE winners SET status=?,{$dateCol}=NOW(),updated_at=NOW() WHERE id=? AND {$allowed}");$stmt->execute([$status,$id]);if($stmt->rowCount()){if($action==='collect')$this->pdo->prepare("UPDATE spin_awards sa JOIN winners w ON w.spin_id=sa.spin_id SET sa.collection_status='collected',sa.collected_at=NOW(),sa.updated_at=NOW() WHERE w.id=?")->execute([$id]);if($action==='cancel')$this->pdo->prepare("UPDATE spin_awards sa JOIN winners w ON w.spin_id=sa.spin_id SET sa.collection_status='cancelled',sa.updated_at=NOW() WHERE w.id=?")->execute([$id]);$this->audit->log('winner_'.$action,'winner',$id);flash('success','Statut du gagnant mis à jour.');}else flash('error','Cette action n’est pas autorisée ou a déjà été effectuée.');}redirect('/admin/winner?id='.$id);}
+        $stmt=$this->pdo->prepare("SELECT w.*,p.full_name,p.phone_original,p.phone_normalized,g.name gift_name,d.name device_name,d.device_uuid,l.name location_name,s.distribution_mode FROM winners w JOIN participants p ON p.id=w.participant_id JOIN gifts g ON g.id=w.gift_id JOIN spins s ON s.id=w.spin_id LEFT JOIN devices d ON d.id=s.device_id LEFT JOIN locations l ON l.id=w.location_id WHERE w.id=?");$stmt->execute([$id]);$winner=$stmt->fetch();if(!$winner){http_response_code(404);exit('Gagnant introuvable.');}$awardsStmt=$this->pdo->prepare('SELECT g.name,sa.quantity,sa.collection_status FROM spin_awards sa JOIN gifts g ON g.id=sa.gift_id WHERE sa.spin_id=? ORDER BY sa.id');$awardsStmt->execute([$winner['spin_id']]);$awards=$awardsStmt->fetchAll();View::render('admin/winner',compact('winner','awards')+['title'=>'Détail du gagnant']);
     }
 
     public function spins(): void
     {
-        AdminMiddleware::requireLogin();$p=new Paginator();$where=[];$args=[];foreach(['gift'=>'s.gift_id','result'=>'s.result','device'=>'s.device_id'] as$key=>$col)if(!empty($_GET[$key])){$where[]="$col=?";$args[]=$_GET[$key];}if(!empty($_GET['date'])){$where[]='DATE(s.created_at)=?';$args[]=$_GET['date'];}$sqlWhere=$where?'WHERE '.implode(' AND ',$where):'';$count=$this->pdo->prepare("SELECT COUNT(*) FROM spins s {$sqlWhere}");$count->execute($args);$total=(int)$count->fetchColumn();$stmt=$this->pdo->prepare("SELECT s.*,p.full_name,p.phone_normalized,g.name gift_name,d.name device_name,d.device_uuid FROM spins s JOIN participants p ON p.id=s.participant_id LEFT JOIN gifts g ON g.id=s.gift_id LEFT JOIN devices d ON d.id=s.device_id {$sqlWhere} ORDER BY s.created_at DESC LIMIT {$p->perPage} OFFSET {$p->offset()}");$stmt->execute($args);$rows=$stmt->fetchAll();$gifts=$this->pdo->query('SELECT id,name FROM gifts ORDER BY name')->fetchAll();$devices=$this->pdo->query('SELECT id,COALESCE(name,device_uuid) name FROM devices ORDER BY name')->fetchAll();View::render('admin/spins',compact('rows','p','total','gifts','devices')+['title'=>'Historique des tours']);
+        AdminMiddleware::requireLogin();$p=new Paginator();$where=[];$args=[];foreach(['gift'=>'s.gift_id','result'=>'s.result','device'=>'s.device_id','location_id'=>'s.location_id'] as$key=>$col)if(!empty($_GET[$key])){$where[]="$col=?";$args[]=$_GET[$key];}if(!empty($_GET['date'])){$where[]='DATE(s.created_at)=?';$args[]=$_GET['date'];}$sqlWhere=$where?'WHERE '.implode(' AND ',$where):'';$count=$this->pdo->prepare("SELECT COUNT(*) FROM spins s {$sqlWhere}");$count->execute($args);$total=(int)$count->fetchColumn();$stmt=$this->pdo->prepare("SELECT s.*,p.full_name,p.phone_normalized,g.name gift_name,d.name device_name,d.device_uuid,l.name location_name,COALESCE(a.awards,g.name) awards FROM spins s JOIN participants p ON p.id=s.participant_id LEFT JOIN gifts g ON g.id=s.gift_id LEFT JOIN devices d ON d.id=s.device_id LEFT JOIN locations l ON l.id=s.location_id LEFT JOIN (SELECT sa.spin_id,GROUP_CONCAT(CONCAT(ga.name,' ×',sa.quantity) ORDER BY sa.id SEPARATOR ' + ') awards FROM spin_awards sa JOIN gifts ga ON ga.id=sa.gift_id GROUP BY sa.spin_id)a ON a.spin_id=s.id {$sqlWhere} ORDER BY s.created_at DESC LIMIT {$p->perPage} OFFSET {$p->offset()}");$stmt->execute($args);$rows=$stmt->fetchAll();$gifts=$this->pdo->query('SELECT id,name FROM gifts ORDER BY name')->fetchAll();$devices=$this->pdo->query('SELECT id,COALESCE(name,device_uuid) name FROM devices ORDER BY name')->fetchAll();$locations=$this->pdo->query('SELECT id,name FROM locations ORDER BY name')->fetchAll();View::render('admin/spins',compact('rows','p','total','gifts','devices','locations')+['title'=>'Historique des tours']);
     }
 
     public function devices(): void
@@ -291,10 +345,10 @@ final class AdminController
             GROUP BY DATE(created_at)
             ORDER BY day")->fetchAll();
         $byGift = $this->pdo->query("SELECT g.name,
-            COUNT(w.id) AS won,
-            COALESCE(SUM(CASE WHEN w.status = 'collected' THEN 1 ELSE 0 END), 0) AS collected
+            COALESCE(SUM(sa.quantity),0) AS won,
+            COALESCE(SUM(CASE WHEN sa.collection_status = 'collected' THEN sa.quantity ELSE 0 END), 0) AS collected
             FROM gifts g
-            LEFT JOIN winners w ON w.gift_id = g.id AND w.status <> 'cancelled'
+            LEFT JOIN spin_awards sa ON sa.gift_id = g.id AND sa.collection_status <> 'cancelled'
             WHERE g.is_no_prize = 0
             GROUP BY g.id, g.name
             ORDER BY won DESC, g.name")->fetchAll();
@@ -305,7 +359,8 @@ final class AdminController
             LEFT JOIN devices d ON d.id = s.device_id
             GROUP BY d.id, d.name, d.device_uuid
             ORDER BY spins DESC, name")->fetchAll();
-        View::render('admin/statistics',compact('totals','byDay','byGift','byDevice')+['title'=>'Statistiques']);
+        $byLocation=$this->pdo->query("SELECT l.name,COUNT(s.id) spins,COALESCE(SUM(s.result='winner'),0) winners,COALESCE(st.remaining,0) remaining FROM locations l LEFT JOIN spins s ON s.location_id=l.id LEFT JOIN (SELECT location_id,SUM(remaining_stock) remaining FROM gift_daily_stock WHERE stock_date=CURRENT_DATE GROUP BY location_id)st ON st.location_id=l.id GROUP BY l.id,l.name,st.remaining ORDER BY spins DESC,l.name")->fetchAll();
+        View::render('admin/statistics',compact('totals','byDay','byGift','byDevice','byLocation')+['title'=>'Statistiques']);
     }
 
     public function admins(): void
@@ -317,7 +372,54 @@ final class AdminController
 
     public function settings(): void
     {
-        AdminMiddleware::requireManager();$service=new SettingService($this->pdo);if($_SERVER['REQUEST_METHOD']==='POST'){$this->csrf();$color=preg_match('/^#[0-9a-fA-F]{6}$/',(string)($_POST['primary_color']??''))?$_POST['primary_color']:'#0f766e';$logoPath=(string)$service->get('logo_path','');if(isset($_FILES['logo'])&&($_FILES['logo']['error']??UPLOAD_ERR_NO_FILE)!==UPLOAD_ERR_NO_FILE){try{$logoPath=(new UploadService())->image($_FILES['logo'],'branding');}catch(\RuntimeException $e){flash('error',$e->getMessage());redirect('/admin/settings');}}$values=['campaign_name'=>trim((string)($_POST['campaign_name']??'')),'campaign_description'=>trim((string)($_POST['campaign_description']??'')),'campaign_active'=>isset($_POST['campaign_active'])?'1':'0','timezone'=>in_array($_POST['timezone']??'',timezone_identifiers_list(),true)?$_POST['timezone']:'Africa/Casablanca','max_spins_per_phone'=>'1','allow_admin_reset'=>isset($_POST['allow_admin_reset'])?'1':'0','device_validation_enabled'=>isset($_POST['device_validation_enabled'])?'1':'0','primary_color'=>$color,'logo_path'=>$logoPath];$service->save($values);$this->audit->log('settings_updated','settings');flash('success','Paramètres enregistrés.');redirect('/admin/settings');}$settings=$service->all();View::render('admin/settings',compact('settings')+['title'=>'Paramètres']);
+        AdminMiddleware::requireManager();
+        $service = new SettingService($this->pdo);
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            $this->csrf();
+            try {
+                $color = preg_match('/^#[0-9a-fA-F]{6}$/', (string) ($_POST['primary_color'] ?? '')) ? $_POST['primary_color'] : '#0f766e';
+                $logoPath = (string) $service->get('logo_path', '');
+                if (isset($_FILES['logo']) && ($_FILES['logo']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) $logoPath = (new UploadService())->image($_FILES['logo'], 'branding');
+                $mode = in_array($_POST['campaign_prize_mode'] ?? '', [PrizeDistributionService::RANDOM, PrizeDistributionService::FIXED], true) ? $_POST['campaign_prize_mode'] : PrizeDistributionService::RANDOM;
+                $giftIds = array_map('intval', [$_POST['guaranteed_base_gift_id'] ?? 0, $_POST['apron_bonus_gift_id'] ?? 0, $_POST['trivet_bonus_gift_id'] ?? 0]);
+                $configured = min($giftIds) > 0;
+                if ($configured) {
+                    if (count(array_unique($giftIds)) !== 3) throw new \RuntimeException('Sélectionnez trois cadeaux physiques distincts.');
+                    $valid = $this->pdo->prepare('SELECT COUNT(*) FROM gifts WHERE id IN (?,?,?) AND is_no_prize=0 AND active=1');
+                    $valid->execute($giftIds);
+                    if ((int) $valid->fetchColumn() !== 3) throw new \RuntimeException('Chaque référence doit désigner un cadeau physique actif.');
+                } elseif (array_sum($giftIds) > 0) {
+                    throw new \RuntimeException('Sélectionnez les trois cadeaux pour activer le nouveau tirage.');
+                }
+                $frontend = LocationService::normalizeFrontendUrl((string) ($_POST['web_frontend_base_url'] ?? ''));
+                $oldMode = (string) $service->get('campaign_prize_mode', '');
+                $values = [
+                    'campaign_name'=>trim((string)($_POST['campaign_name']??'')), 'campaign_description'=>trim((string)($_POST['campaign_description']??'')),
+                    'campaign_active'=>isset($_POST['campaign_active'])?'1':'0', 'timezone'=>in_array($_POST['timezone']??'',timezone_identifiers_list(),true)?$_POST['timezone']:'Africa/Casablanca',
+                    'max_spins_per_phone'=>'1', 'allow_admin_reset'=>isset($_POST['allow_admin_reset'])?'1':'0', 'device_validation_enabled'=>isset($_POST['device_validation_enabled'])?'1':'0',
+                    'primary_color'=>$color, 'logo_path'=>$logoPath, 'web_frontend_base_url'=>$frontend, 'campaign_prize_mode'=>$mode,
+                    'guaranteed_base_gift_id'=>(string)$giftIds[0], 'apron_bonus_gift_id'=>(string)$giftIds[1], 'trivet_bonus_gift_id'=>(string)$giftIds[2],
+                    'prize_system_configured'=>$configured?'1':'0',
+                ];
+                $this->pdo->beginTransaction();
+                $service->save($values);
+                $this->audit->log('settings_updated','settings',null,['old_mode'=>$oldMode,'new_mode'=>$mode,'prize_system_configured'=>$configured]);
+                $this->pdo->commit();
+                flash('success','Paramètres enregistrés.');
+            } catch (\RuntimeException $e) {
+                if ($this->pdo->inTransaction()) $this->pdo->rollBack();
+                flash('error',$e->getMessage());
+            }
+            redirect('/admin/settings');
+        }
+        $settings=$service->all();
+        $gifts=$this->pdo->query('SELECT id,name FROM gifts WHERE is_no_prize=0 AND active=1 ORDER BY name')->fetchAll();
+        View::render('admin/settings',compact('settings','gifts')+['title'=>'Paramètres']);
+    }
+
+    private function slugExists(string $slug): bool
+    {
+        $stmt=$this->pdo->prepare('SELECT 1 FROM locations WHERE slug=?');$stmt->execute([$slug]);return(bool)$stmt->fetchColumn();
     }
 
     private function csrf(): void

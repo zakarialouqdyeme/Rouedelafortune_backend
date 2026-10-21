@@ -35,6 +35,7 @@ $cards = [
 </div>
 
 <div class="row g-4">
+  <div class="col-12"><div class="table-responsive"><table class="table"><thead><tr><th>Point de vente</th><th>Tours</th><th>Gagnants</th><th>Stock aujourd’hui</th></tr></thead><tbody><?php foreach($byLocation as$row):?><tr><td><?=e($row['name'])?></td><td><?=(int)$row['spins']?></td><td><?=(int)$row['winners']?></td><td><?=(int)$row['remaining']?></td></tr><?php endforeach;?></tbody></table></div></div>
   <div class="col-xl-6">
     <div class="table-responsive"><table class="table"><thead><tr><th>Jour</th><th>Tours</th><th>Gagnants</th></tr></thead><tbody>
       <?php foreach ($byDay as $row): ?><tr><td><?= e(date('d/m/Y', strtotime($row['day']))) ?></td><td><?= (int) $row['spins'] ?></td><td><?= (int) $row['winners'] ?></td></tr><?php endforeach; ?>

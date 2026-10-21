@@ -5,6 +5,7 @@ namespace App\Controllers;
 use App\Database\Connection;
 use App\Helpers\JsonResponse;
 use App\Services\PhoneNormalizer;
+use App\Services\LocationService;
 use App\Services\SettingService;
 use App\Services\SpinException;
 use App\Services\SpinService;
@@ -25,7 +26,15 @@ final class ApiController
 
     public function wheel(): never
     {
-        $stmt = $this->pdo->query('SELECT id, name, image_path, display_order FROM gifts WHERE active = 1 ORDER BY display_order, id');
+        if ($this->settings->bool('prize_system_configured', false)) {
+            $ids = array_values(array_unique(array_map('intval', [
+                $this->settings->get('guaranteed_base_gift_id', 0), $this->settings->get('apron_bonus_gift_id', 0), $this->settings->get('trivet_bonus_gift_id', 0),
+            ])));
+            $stmt = $this->pdo->prepare('SELECT id,name,image_path,display_order FROM gifts WHERE active=1 AND id IN (?,?,?) ORDER BY display_order,id');
+            $stmt->execute(array_pad($ids, 3, 0));
+        } else {
+            $stmt = $this->pdo->query('SELECT id,name,image_path,display_order FROM gifts WHERE active=1 ORDER BY display_order,id');
+        }
         $gifts = array_map(static fn(array $gift): array => [
             'id' => (int) $gift['id'],
             'name' => $gift['name'],
@@ -50,6 +59,24 @@ final class ApiController
         }
     }
 
+    public function locations(): never
+    {
+        $rows = $this->pdo->query('SELECT id,name,slug FROM locations WHERE active=1 ORDER BY name,id')->fetchAll();
+        JsonResponse::success(['locations' => array_map(static fn(array $row): array => [
+            'id' => (int) $row['id'], 'name' => $row['name'], 'slug' => $row['slug'],
+        ], $rows)]);
+    }
+
+    public function resolveLocation(): never
+    {
+        try {
+            $location = (new LocationService($this->pdo, $this->settings))->resolveCode((string) ($_GET['site'] ?? ''));
+            JsonResponse::success(['location' => ['id'=>(int)$location['id'],'name'=>$location['name'],'slug'=>$location['slug']]]);
+        } catch (SpinException $e) {
+            JsonResponse::error($e->errorCode, $e->getMessage(), $e->httpStatus);
+        }
+    }
+
     public function spin(): never
     {
         $data = $this->input();
@@ -63,7 +90,9 @@ final class ApiController
                 (string) ($data['phone'] ?? ''),
                 isset($data['device_uuid']) ? (string) $data['device_uuid'] : null,
                 $_SERVER['REMOTE_ADDR'] ?? null,
-                $_SERVER['HTTP_USER_AGENT'] ?? null
+                $_SERVER['HTTP_USER_AGENT'] ?? null,
+                isset($data['location_id']) ? (int) $data['location_id'] : null,
+                isset($data['site']) ? (string) $data['site'] : null
             );
             JsonResponse::success($result, 201);
         } catch (InvalidArgumentException $e) {

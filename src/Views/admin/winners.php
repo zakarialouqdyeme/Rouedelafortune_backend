@@ -6,7 +6,8 @@ $pageAction = '<a class="btn btn-primary" href="' . e($exportUrl) . '"><i class=
 ?>
 <form class="card filter-card" method="get">
   <div class="row g-2">
-    <div class="col-lg-4"><input class="form-control" name="q" value="<?= e($_GET['q'] ?? '') ?>" placeholder="Référence, nom, téléphone, cadeau"></div>
+    <div class="col-lg-3"><input class="form-control" name="q" value="<?= e($_GET['q'] ?? '') ?>" placeholder="Référence, nom, téléphone, cadeau"></div>
+    <div class="col-lg-3"><select class="form-select" name="location_id"><option value="">Tous points de vente</option><?php foreach($locations as$location):?><option value="<?=$location['id']?>" <?=($_GET['location_id']??'')==$location['id']?'selected':''?>><?=e($location['name'])?></option><?php endforeach;?></select></div>
     <div class="col-sm-6 col-lg-2"><input class="form-control" type="date" name="date_from" value="<?= e($_GET['date_from'] ?? $_GET['date'] ?? '') ?>" aria-label="Date de début"></div>
     <div class="col-sm-6 col-lg-2"><input class="form-control" type="date" name="date_to" value="<?= e($_GET['date_to'] ?? $_GET['date'] ?? '') ?>" aria-label="Date de fin"></div>
     <div class="col-sm-6 col-lg-2"><select class="form-select" name="gift_id"><option value="">Tous cadeaux</option><?php foreach ($gifts as $gift): ?><option value="<?= $gift['id'] ?>" <?= (string) ($_GET['gift_id'] ?? $_GET['gift'] ?? '') === (string) $gift['id'] ? 'selected' : '' ?>><?= e($gift['name']) ?></option><?php endforeach; ?></select></div>
@@ -16,8 +17,8 @@ $pageAction = '<a class="btn btn-primary" href="' . e($exportUrl) . '"><i class=
 </form>
 
 <div class="small text-secondary mb-2"><?= number_format($total, 0, ',', ' ') ?> gagnant<?= $total === 1 ? '' : 's' ?> correspondant aux filtres</div>
-<div class="table-responsive"><table class="table"><thead><tr><th>Référence</th><th>Participant</th><th>Téléphone</th><th>Cadeau</th><th>Gagné le</th><th>Statut</th><th></th></tr></thead><tbody>
-<?php foreach ($rows as $row): ?><tr><td><code><?= e($row['reference_code']) ?></code></td><td><?= e($row['full_name']) ?></td><td><?= e($row['phone_normalized']) ?></td><td><?= e($row['gift_name']) ?></td><td><?= e(date('d/m/Y H:i', strtotime($row['won_at']))) ?></td><td><span class="badge <?= $row['status'] === 'collected' ? 'badge-soft-success' : ($row['status'] === 'cancelled' ? 'badge-soft-danger' : 'badge-soft-warning') ?>"><?= e($row['status']) ?></span></td><td><a class="btn btn-sm btn-outline-secondary" href="<?= e(url('/admin/winner?id=' . $row['id'])) ?>">Voir</a></td></tr><?php endforeach; ?>
-<?php if (!$rows): ?><tr><td colspan="7" class="empty">Aucun gagnant trouvé.</td></tr><?php endif; ?>
+<div class="table-responsive"><table class="table"><thead><tr><th>Référence</th><th>Participant</th><th>Point de vente</th><th>Cadeaux</th><th>Mode</th><th>Gagné le</th><th>Statut</th><th></th></tr></thead><tbody>
+<?php foreach ($rows as $row): ?><tr><td><code><?= e($row['reference_code']) ?></code></td><td><?= e($row['full_name']) ?><div class="small text-secondary"><?=e($row['phone_normalized'])?></div></td><td><?= e($row['location_name']) ?></td><td><?= e($row['awards']) ?></td><td><?=e($row['distribution_mode']?:'legacy_weighted')?></td><td><?= e(date('d/m/Y H:i', strtotime($row['won_at']))) ?></td><td><span class="badge <?= $row['status'] === 'collected' ? 'badge-soft-success' : ($row['status'] === 'cancelled' ? 'badge-soft-danger' : 'badge-soft-warning') ?>"><?= e($row['status']) ?></span></td><td><a class="btn btn-sm btn-outline-secondary" href="<?= e(url('/admin/winner?id=' . $row['id'])) ?>">Voir</a></td></tr><?php endforeach; ?>
+<?php if (!$rows): ?><tr><td colspan="8" class="empty">Aucun gagnant trouvé.</td></tr><?php endif; ?>
 </tbody></table></div>
 <?php require BASE_PATH . '/src/Views/admin/pagination.php'; ?>

@@ -21,6 +21,8 @@ $controller = new ApiController();
 
 match ([$method, $route]) {
     ['GET', '/wheel'] => $controller->wheel(),
+    ['GET', '/locations'] => $controller->locations(),
+    ['GET', '/locations/resolve'] => $controller->resolveLocation(),
     ['POST', '/check-phone'] => $controller->checkPhone(),
     ['POST', '/spin'] => $controller->spin(),
     default => JsonResponse::error('NOT_FOUND', 'Endpoint introuvable.', 404),

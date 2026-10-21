@@ -17,3 +17,13 @@ Use a disposable staging database. Keep production mode enabled when checking er
 13. Disable campaign and verify `CAMPAIGN_INACTIVE`.
 14. Exercise search, filters, and pagination on participants, winners, and spins; reconcile dashboard/statistics totals with SQL counts.
 15. Trigger a staging exception and verify the API returns `SERVER_ERROR` without stack/file/credential details while `storage/logs` receives diagnostics.
+16. Confirm the ten seeded locations, add one, rename it without changing its link code, then regenerate the link and verify the old code returns `LOCATION_NOT_FOUND`.
+17. Change the Web base URL and confirm all displayed/exported links update without changing their codes. Reject credentials, queries, fragments, non-HTTP schemes, and HTTP in production.
+18. Disable a location and confirm link resolution and spins reject it while historical rows remain visible.
+19. Submit a mismatched `site` and `location_id`; expect `LOCATION_MISMATCH`. Verify Android `location_id` and stable device UUID still work.
+20. Configure base/apron/trivet stock independently for two stores. A spin must only decrement the selected store.
+21. In random mode, verify deterministic boundary unit tests (1–5 apron, 6–15 trivet, 16–100 base); an unavailable bonus becomes base-only.
+22. In fixed mode, inspect a disposable batch after 20 successful spins: exactly 17 base-only, 1 apron and 2 trivet. Switch away mid-batch and back; progress must resume.
+23. Exhaust a fixed-mode required bonus. Verify `INVENTORY_UNAVAILABLE`, no batch-position consumption and no phone reservation; replenish and retry.
+24. Verify every successful configured spin has a base `spin_awards` row and bonus spins have two rows. Collecting a winner marks all awards collected.
+25. Verify participants, winners, spins, statistics and CSV by location; inspect CSV cells beginning with `=`, `+`, `-` or `@` for apostrophe protection.

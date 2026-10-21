@@ -1,128 +1,95 @@
 # API Roue de la Fortune
 
-Base URL: `https://votre-domaine.example/api`
+Base URL de production : `https://zackmesh.com/rouedelafortune/public/api`
 
-All responses are UTF-8 JSON. Requests with a body must send `Content-Type: application/json`. The server is authoritative for eligibility, prize selection, stock, and winner creation.
-
-## Response envelope
-
-Success:
-
-```json
-{"success": true, "data": {}}
-```
-
-Error:
-
-```json
-{"success": false, "error": {"code": "ERROR_CODE", "message": "Message lisible"}}
-```
+Toutes les réponses utilisent l’enveloppe JSON `{"success":true,"data":{}}` ou `{"success":false,"error":{"code":"CODE","message":"…"}}`. Les requêtes avec corps exigent `Content-Type: application/json`. Le serveur décide du point de vente, de l’éligibilité, du mode, des cadeaux et du stock.
 
 ## `GET /api/wheel`
 
-Returns visible, active wheel segments. Probability and stock are never exposed.
+Retourne le nom de campagne et les segments actifs. Les probabilités et stocks ne sont jamais exposés.
+
+## `GET /api/locations`
+
+Liste dynamique pour le sélecteur Android :
 
 ```json
-{
-  "success": true,
-  "data": {
-    "campaign_name": "Roue de la Fortune",
-    "gifts": [
-      {"id": 1, "name": "T-Shirt", "image_url": "https://example.com/uploads/gifts/a1.webp", "display_order": 1}
-    ]
-  }
-}
+{"success":true,"data":{"locations":[{"id":5,"name":"Marjane Fès Saïss","slug":"marjane-fes-saiss"}]}}
 ```
+
+## `GET /api/locations/resolve?site=CODE`
+
+Résout le code public d’un lien Web actif. La réponse ne contient aucun stock, réglage privé ou état futur d’un lot.
+
+```json
+{"success":true,"data":{"location":{"id":5,"name":"Marjane Fès Saïss","slug":"marjane-fes-saiss"}}}
+```
+
+Erreurs : `INVALID_LOCATION_LINK` (422), `LOCATION_NOT_FOUND` (404), `LOCATION_INACTIVE` (403).
 
 ## `POST /api/check-phone`
 
-This endpoint improves UX only. Always treat `/spin` as the final eligibility decision.
-
-Request:
-
-```json
-{"phone": "06 12 34 56 78"}
-```
-
-Eligible (`200`):
-
-```json
-{"success": true, "data": {"eligible": true}}
-```
-
-Already used (`200`):
-
-```json
-{"success": true, "data": {"eligible": false, "reason": "PHONE_ALREADY_PLAYED"}}
-```
-
-Invalid phone (`422`):
-
-```json
-{"success": false, "error": {"code": "VALIDATION_ERROR", "message": "Numéro de téléphone marocain invalide.", "details": {"phone": "Numéro de téléphone marocain invalide."}}}
-```
+Contrôle UX non définitif. Exemple : `{"phone":"06 12 34 56 78"}`. Réponse `eligible: false` avec `reason: PHONE_ALREADY_PLAYED` si une participation réservée ou terminée existe.
 
 ## `POST /api/spin`
 
-Request:
+Web (le serveur dérive le point de vente du code) :
 
 ```json
-{
-  "full_name": "Ahmed Benali",
-  "phone": "+212612345678",
-  "device_uuid": "android-installation-uuid"
-}
+{"full_name":"Ahmed Benali","phone":"0612345678","device_uuid":"WEB-INSTALLATION-UUID","site":"fs8Kd92mQ-example"}
 ```
 
-Winner (`201`):
+Android (UUID stable et identifiant issu de `/locations`) :
+
+```json
+{"full_name":"Ahmed Benali","phone":"+212612345678","device_uuid":"android-installation-uuid","location_id":5}
+```
+
+Si `site` et `location_id` sont tous deux fournis, ils doivent désigner le même point de vente. `site` reste la source d’autorité.
+
+Réponse gagnante :
 
 ```json
 {
   "success": true,
   "data": {
     "spin_id": 125,
+    "location_id": 5,
     "result": "winner",
-    "gift": {"id": 2, "name": "Mug", "image_url": null},
-    "winner": {"reference_code": "WIN-20261015-A8F42C"}
+    "distribution_mode": "fixed_quota_20",
+    "gift": {"id": 8, "gift_id": 8, "name": "Tablier", "image_url": null},
+    "awards": [
+      {"gift_id": 7, "id": 7, "name": "Boîte plastique", "image_url": null, "quantity": 1},
+      {"gift_id": 8, "id": 8, "name": "Tablier", "image_url": null, "quantity": 1}
+    ],
+    "winner": {"reference_code": "WIN-20261021-ABC123"}
   }
 }
 ```
 
-No prize (`201`):
+`gift` est le segment à animer. `awards` est la liste physique complète. Après activation du nouveau système, toute participation réussie reçoit la boîte et éventuellement un seul bonus. Avant sa configuration explicite, l’ancien contrat pondéré reste actif et les clients existants peuvent encore omettre le point de vente.
 
-```json
-{
-  "success": true,
-  "data": {
-    "spin_id": 126,
-    "result": "no_prize",
-    "gift": {"id": 4, "name": "Merci pour votre participation", "image_url": null},
-    "winner": null
-  }
-}
-```
+## Modes
 
-The returned `gift.id` identifies the wheel segment the Android client should animate to. The client must not choose or submit a prize.
+- `random_probability` : tablier 1–5, sous-plat 6–15, base seule 16–100 sur un tirage cryptographiquement sûr. Un bonus épuisé devient base seule.
+- `fixed_quota_20` : permutation persistée de 17 bases, 1 tablier et 2 sous-plats par point de vente. Un bonus requis mais épuisé renvoie `INVENTORY_UNAVAILABLE` sans consommer la position ni le téléphone.
+- `legacy_weighted` : uniquement pour compatibilité tant que la nouvelle configuration n’est pas activée et pour l’historique.
 
-## Error codes
+## Principales erreurs
 
-| HTTP | Code | Meaning |
+| HTTP | Code | Signification |
 |---:|---|---|
-| 400 | `INVALID_JSON` | Malformed JSON or non-object body |
-| 404 | `NOT_FOUND` | Unknown endpoint |
-| 409 | `PHONE_ALREADY_PLAYED` | Active/reserved/completed participation exists |
-| 403 | `CAMPAIGN_INACTIVE` | Campaign disabled by an admin |
-| 409 | `NO_AVAILABLE_GIFTS` | No positive-weight eligible segment exists |
-| 403 | `INVALID_DEVICE` | Device required, unknown, or disabled |
-| 415 | `UNSUPPORTED_MEDIA_TYPE` | JSON content type missing |
-| 422 | `VALIDATION_ERROR` | Invalid name or Moroccan mobile number |
-| 500 | `SERVER_ERROR` | Safe generic internal error |
+| 400 | `INVALID_JSON` | JSON invalide |
+| 403 | `CAMPAIGN_INACTIVE` | Campagne inactive |
+| 403 | `INVALID_DEVICE` | Appareil refusé |
+| 403 | `LOCATION_INACTIVE` | Point de vente désactivé |
+| 404 | `LOCATION_NOT_FOUND` | Code/identifiant inconnu |
+| 409 | `PHONE_ALREADY_PLAYED` | Téléphone déjà utilisé globalement |
+| 409 | `LOCATION_MISMATCH` | Code et identifiant incompatibles |
+| 409 | `INVENTORY_UNAVAILABLE` | Stock requis indisponible |
+| 415 | `UNSUPPORTED_MEDIA_TYPE` | JSON Content-Type absent |
+| 422 | `VALIDATION_ERROR` | Nom ou téléphone invalide |
+| 422 | `INVALID_LOCATION_LINK` | Format de code invalide |
+| 422 | `LOCATION_REQUIRED` | Point de vente requis |
+| 503 | `PRIZE_CONFIGURATION_INCOMPLETE` | Références cadeaux invalides |
 
-Phone inputs `0612345678`, `+212612345678`, `00212612345678`, and `212612345678` normalize to the same value and therefore share one participation allowance.
-
-## Integration notes
-
-- Use a stable installation UUID for `device_uuid`; do not use an advertising identifier.
-- Disable the spin button after submission, but still handle `409 PHONE_ALREADY_PLAYED` because duplicate protection is server-side.
-- Apply sensible connect/read timeouts. Do not automatically retry a spin after an ambiguous network failure; call `check-phone` and ask the operator/user to verify the outcome.
-- Serve the API only over HTTPS in production.
+Les formats `0612345678`, `+212612345678`, `00212612345678` et `212612345678` représentent la même identité. Ne relancez pas automatiquement un spin après une réponse réseau ambiguë : contrôlez le téléphone et faites vérifier le résultat par l’opérateur.
