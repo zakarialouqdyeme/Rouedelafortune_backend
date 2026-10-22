@@ -143,10 +143,8 @@ final class AdminController
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $this->csrf();
             $name = trim((string) ($_POST['name'] ?? ''));
-            $weight = filter_var($_POST['probability_weight'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
             $nameLength = function_exists('mb_strlen') ? mb_strlen($name) : strlen($name);
             if ($name === '' || $nameLength > 160) $errors[] = 'Le nom est requis (160 caractères maximum).';
-            if ($weight === false) $errors[] = 'Le poids doit être un entier supérieur à zéro.';
             $oldImagePath = $gift['image_path'] ?? null;
             $imagePath = $oldImagePath;
             $uploadedImagePath = null;
@@ -159,14 +157,14 @@ final class AdminController
                 }
             }
             if (!$errors) {
-                $values = [$name, trim((string) ($_POST['description'] ?? '')) ?: null, $imagePath, $weight, isset($_POST['is_no_prize']) ? 1 : 0, isset($_POST['active']) ? 1 : 0, (int) ($_POST['display_order'] ?? 0)];
+                $values = [$name, trim((string) ($_POST['description'] ?? '')) ?: null, $imagePath, isset($_POST['active']) ? 1 : 0, (int) ($_POST['display_order'] ?? 0)];
                 try {
                     $this->pdo->beginTransaction();
                     if ($id) {
-                        $this->pdo->prepare('UPDATE gifts SET name=?,description=?,image_path=?,probability_weight=?,is_no_prize=?,active=?,display_order=?,updated_at=NOW() WHERE id=?')->execute([...$values,$id]);
+                        $this->pdo->prepare('UPDATE gifts SET name=?,description=?,image_path=?,active=?,display_order=?,updated_at=NOW() WHERE id=?')->execute([...$values,$id]);
                         $action = 'gift_updated';
                     } else {
-                        $this->pdo->prepare('INSERT INTO gifts (name,description,image_path,probability_weight,is_no_prize,active,display_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?,NOW(),NOW())')->execute($values);
+                        $this->pdo->prepare('INSERT INTO gifts (name,description,image_path,active,display_order,created_at,updated_at) VALUES (?,?,?,?,?,NOW(),NOW())')->execute($values);
                         $id = (int) $this->pdo->lastInsertId();
                         $action = 'gift_created';
                     }

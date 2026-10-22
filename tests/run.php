@@ -131,3 +131,9 @@ $_SESSION['admin']['role']='admin';ob_start();require BASE_PATH.'/src/Views/admi
 if(!str_contains($superSettings,'Zone dangereuse')||!str_contains($superSettings,'EFFACER TOUT')||str_contains($adminSettings,'Zone dangereuse')){fwrite(STDERR,"FAIL reset danger-zone role visibility.\n");exit(1);}
 unset($_SESSION['admin']);
 fwrite(STDOUT,"Campaign reset role visibility rendering test passed.\n");
+
+$errors=[];$gift=['id'=>7,'name'=>'Cadeau test','description'=>'Description','image_path'=>null,'probability_weight'=>73,'is_no_prize'=>1,'display_order'=>4,'active'=>1];
+ob_start();require BASE_PATH.'/src/Views/admin/gift-form.php';$giftFormHtml=ob_get_clean();
+if(str_contains($giftFormHtml,'name="probability_weight"')||str_contains($giftFormHtml,'name="is_no_prize"')){fwrite(STDERR,"FAIL legacy prize controls remain in gift form.\n");exit(1);}
+foreach(['name="name"','name="description"','name="image"','name="display_order"','name="active"','Configuration des gains']as$required)if(!str_contains($giftFormHtml,$required)){fwrite(STDERR,"FAIL gift form is missing {$required}.\n");exit(1);}
+fwrite(STDOUT,"Gift form legacy-field cleanup rendering test passed.\n");

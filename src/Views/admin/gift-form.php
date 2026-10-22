@@ -11,12 +11,9 @@ $existingImageUrl = public_asset_url($gift['image_path'] ?? null);
       <div class="col-lg-8">
         <div class="mb-3"><label class="form-label">Nom</label><input class="form-control" name="name" maxlength="160" required value="<?= e($gift['name'] ?? '') ?>"></div>
         <div class="mb-3"><label class="form-label">Description</label><textarea class="form-control" rows="4" name="description"><?= e($gift['description'] ?? '') ?></textarea></div>
-        <div class="row g-3">
-          <div class="col-md-6"><label class="form-label">Poids / probabilité relative</label><input class="form-control" type="number" min="1" name="probability_weight" required value="<?= e($gift['probability_weight'] ?? 1) ?>"></div>
-          <div class="col-md-6"><label class="form-label">Ordre d’affichage</label><input class="form-control" type="number" name="display_order" value="<?= e($gift['display_order'] ?? 0) ?>"></div>
-        </div>
-        <div class="form-check mt-4"><input class="form-check-input" type="checkbox" name="is_no_prize" id="is_no_prize" <?= !empty($gift['is_no_prize']) ? 'checked' : '' ?>><label class="form-check-label" for="is_no_prize">Résultat sans gain (aucun stock requis)</label></div>
-        <div class="form-check mt-2"><input class="form-check-input" type="checkbox" name="active" id="active" <?= !isset($gift['active']) || !empty($gift['active']) ? 'checked' : '' ?>><label class="form-check-label" for="active">Actif</label></div>
+        <div class="mb-3"><label class="form-label">Ordre d’affichage</label><input class="form-control" type="number" name="display_order" value="<?= e($gift['display_order'] ?? 0) ?>"></div>
+        <div class="form-check mt-4"><input class="form-check-input" type="checkbox" name="active" id="active" <?= !isset($gift['active']) || !empty($gift['active']) ? 'checked' : '' ?>><label class="form-check-label" for="active">Actif</label></div>
+        <div class="form-text mt-3">Les probabilités gagnantes et le rôle du cadeau se configurent dans « Configuration des gains ».</div>
       </div>
       <div class="col-lg-4">
         <label class="form-label">Image</label>

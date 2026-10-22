@@ -87,27 +87,30 @@ try {
     if ($status !== 302) throw new RuntimeException('Temporary admin login failed.');
 
     [, , $formHtml] = request($baseUrl . '/admin/gift-form', $cookieFile);
+    if (str_contains($formHtml, 'name="probability_weight"') || str_contains($formHtml, 'name="is_no_prize"')) throw new RuntimeException('Legacy prize fields are still exposed in the gift form.');
     $token = csrf($formHtml);
-    [$status] = request($baseUrl . '/admin/gift-form', $cookieFile, ['_csrf' => $token, 'name' => $giftName . ' no image', 'probability_weight' => '1', 'display_order' => '999', 'active' => '1']);
+    [$status] = request($baseUrl . '/admin/gift-form', $cookieFile, ['_csrf' => $token, 'name' => $giftName . ' no image', 'display_order' => '999', 'active' => '1']);
     if ($status !== 302) throw new RuntimeException('Gift creation without image failed.');
-    $noImageLookup = $pdo->prepare('SELECT id,image_path FROM gifts WHERE name=?');
+    $noImageLookup = $pdo->prepare('SELECT id,image_path,probability_weight,is_no_prize FROM gifts WHERE name=?');
     $noImageLookup->execute([$giftName . ' no image']);
     $noImageGift = $noImageLookup->fetch();
     if (!$noImageGift || $noImageGift['image_path'] !== null) throw new RuntimeException('Gift without image has an unexpected image path.');
+    if ((int)$noImageGift['probability_weight'] !== 1 || (int)$noImageGift['is_no_prize'] !== 0) throw new RuntimeException('New gift did not use safe legacy column defaults.');
     $noImageGiftId = (int) $noImageGift['id'];
 
     [, , $formHtml] = request($baseUrl . '/admin/gift-form', $cookieFile);
     $token = csrf($formHtml);
     $temporaryFiles[] = $png = imageFixture('png');
-    [$status] = request($baseUrl . '/admin/gift-form', $cookieFile, ['_csrf' => $token, 'name' => $giftName, 'probability_weight' => '1', 'display_order' => '999', 'active' => '1', 'image' => new CURLFile($png, 'image/png', 'fixture.png')]);
+    [$status] = request($baseUrl . '/admin/gift-form', $cookieFile, ['_csrf' => $token, 'name' => $giftName, 'display_order' => '999', 'active' => '1', 'image' => new CURLFile($png, 'image/png', 'fixture.png')]);
     if ($status !== 302) throw new RuntimeException('PNG gift creation failed.');
 
-    $find = $pdo->prepare('SELECT id,image_path FROM gifts WHERE name=?');
+    $find = $pdo->prepare('SELECT id,image_path,probability_weight,is_no_prize FROM gifts WHERE name=?');
     $find->execute([$giftName]);
     $gift = $find->fetch();
     if (!$gift || !preg_match('#^uploads/gifts/[a-f0-9]{32}\.png$#', $gift['image_path'])) throw new RuntimeException('PNG relative DB path is invalid.');
     $giftId = (int) $gift['id'];
     $currentImage = $gift['image_path'];
+    $pdo->prepare('UPDATE gifts SET probability_weight=37,is_no_prize=1 WHERE id=?')->execute([$giftId]);
     [$imageStatus] = request($baseUrl . '/' . $currentImage, $cookieFile);
     if ($imageStatus !== 200) throw new RuntimeException('Uploaded PNG is not publicly readable.');
 
@@ -115,7 +118,7 @@ try {
         $oldImage = $currentImage;
         [, , $formHtml] = request($baseUrl . '/admin/gift-form?id=' . $giftId, $cookieFile);
         $temporaryFiles[] = $fixture = imageFixture($format);
-        [$status] = request($baseUrl . '/admin/gift-form?id=' . $giftId, $cookieFile, ['_csrf' => csrf($formHtml), 'id' => (string) $giftId, 'name' => $giftName, 'probability_weight' => '1', 'display_order' => '999', 'active' => '1', 'image' => new CURLFile($fixture, $mime, 'fixture.' . $format)]);
+        [$status] = request($baseUrl . '/admin/gift-form?id=' . $giftId, $cookieFile, ['_csrf' => csrf($formHtml), 'id' => (string) $giftId, 'name' => $giftName, 'display_order' => '999', 'active' => '1', 'image' => new CURLFile($fixture, $mime, 'fixture.' . $format)]);
         if ($status !== 302) throw new RuntimeException(strtoupper($format) . ' replacement failed.');
         $find->execute([$giftName]);
         $currentImage = $find->fetch()['image_path'];
@@ -124,14 +127,16 @@ try {
 
     [, , $formHtml] = request($baseUrl . '/admin/gift-form?id=' . $giftId, $cookieFile);
     if (!str_contains($formHtml, $baseUrl . '/' . $currentImage)) throw new RuntimeException('Existing image preview URL is invalid.');
-    [$status] = request($baseUrl . '/admin/gift-form?id=' . $giftId, $cookieFile, ['_csrf' => csrf($formHtml), 'id' => (string) $giftId, 'name' => $giftName, 'probability_weight' => '1', 'display_order' => '999', 'active' => '1']);
+    [$status] = request($baseUrl . '/admin/gift-form?id=' . $giftId, $cookieFile, ['_csrf' => csrf($formHtml), 'id' => (string) $giftId, 'name' => $giftName, 'probability_weight' => '999', 'is_no_prize' => '0', 'display_order' => '999', 'active' => '1']);
     $find->execute([$giftName]);
-    if ($status !== 302 || $find->fetch()['image_path'] !== $currentImage) throw new RuntimeException('Edit without image did not preserve the old image.');
+    $preservedGift=$find->fetch();
+    if ($status !== 302 || $preservedGift['image_path'] !== $currentImage) throw new RuntimeException('Edit without image did not preserve the old image.');
+    if ((int)$preservedGift['probability_weight'] !== 37 || (int)$preservedGift['is_no_prize'] !== 1) throw new RuntimeException('Gift edit overwrote legacy prize fields.');
 
     $temporaryFiles[] = $invalid = tempnam(sys_get_temp_dir(), 'roue-invalid-');
     file_put_contents($invalid, '<?php echo "not an image";');
     [, , $formHtml] = request($baseUrl . '/admin/gift-form?id=' . $giftId, $cookieFile);
-    [, , $invalidHtml] = request($baseUrl . '/admin/gift-form?id=' . $giftId, $cookieFile, ['_csrf' => csrf($formHtml), 'id' => (string) $giftId, 'name' => $giftName, 'probability_weight' => '1', 'display_order' => '999', 'active' => '1', 'image' => new CURLFile($invalid, 'application/x-php', 'invalid.php')]);
+    [, , $invalidHtml] = request($baseUrl . '/admin/gift-form?id=' . $giftId, $cookieFile, ['_csrf' => csrf($formHtml), 'id' => (string) $giftId, 'name' => $giftName, 'display_order' => '999', 'active' => '1', 'image' => new CURLFile($invalid, 'application/x-php', 'invalid.php')]);
     if (!str_contains($invalidHtml, 'Format d’image invalide')) throw new RuntimeException('Unsupported image was not rejected.');
 
     $temporaryFiles[] = $oversized = tempnam(sys_get_temp_dir(), 'roue-large-');
@@ -139,10 +144,10 @@ try {
     ftruncate($large, ((int) Config::get('app.upload_max_bytes', 5242880)) + 1);
     fclose($large);
     [, , $formHtml] = request($baseUrl . '/admin/gift-form?id=' . $giftId, $cookieFile);
-    [, , $largeHtml] = request($baseUrl . '/admin/gift-form?id=' . $giftId, $cookieFile, ['_csrf' => csrf($formHtml), 'id' => (string) $giftId, 'name' => $giftName, 'probability_weight' => '1', 'display_order' => '999', 'active' => '1', 'image' => new CURLFile($oversized, 'image/png', 'large.png')]);
+    [, , $largeHtml] = request($baseUrl . '/admin/gift-form?id=' . $giftId, $cookieFile, ['_csrf' => csrf($formHtml), 'id' => (string) $giftId, 'name' => $giftName, 'display_order' => '999', 'active' => '1', 'image' => new CURLFile($oversized, 'image/png', 'large.png')]);
     if (!str_contains($largeHtml, 'Image trop volumineuse')) throw new RuntimeException('Oversized image was not rejected.');
 
-    echo "HTTP upload tests passed: no-image gift, PNG, JPG, WebP, preview URL, replacement cleanup, unchanged edit, invalid type, size limit, relative path, public URL.\n";
+    echo "HTTP gift-form/upload tests passed: hidden legacy fields, legacy-value preservation, defaults, no-image gift, PNG, JPG, WebP, preview URL, replacement cleanup, unchanged edit, invalid type, size limit, relative path, public URL.\n";
 } finally {
     if ($giftId !== null) {
         $pdo->prepare('DELETE FROM gifts WHERE id=?')->execute([$giftId]);

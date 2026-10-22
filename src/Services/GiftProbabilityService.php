@@ -21,8 +21,8 @@ final class GiftProbabilityService
         }
         $scope = $useLocation ? $locationId : null;
         $stmt = $scope === null
-            ? $this->pdo->prepare('SELECT r.id rule_id,r.location_id,r.gift_id,r.campaign_role,r.numerator,r.denominator,r.active,g.id,g.name,g.image_path,g.display_order FROM gift_probability_rules r JOIN gifts g ON g.id=r.gift_id WHERE r.location_id IS NULL AND g.deleted_at IS NULL ORDER BY g.display_order,g.id')
-            : $this->pdo->prepare('SELECT r.id rule_id,r.location_id,r.gift_id,r.campaign_role,r.numerator,r.denominator,r.active,g.id,g.name,g.image_path,g.display_order FROM gift_probability_rules r JOIN gifts g ON g.id=r.gift_id WHERE r.location_id=? AND g.deleted_at IS NULL ORDER BY g.display_order,g.id');
+            ? $this->pdo->prepare('SELECT r.id rule_id,r.location_id,r.gift_id,r.campaign_role,r.numerator,r.denominator,r.active,g.id,g.name,g.image_path,g.display_order FROM gift_probability_rules r JOIN gifts g ON g.id=r.gift_id WHERE r.location_id IS NULL AND g.deleted_at IS NULL AND g.is_no_prize=0 ORDER BY g.display_order,g.id')
+            : $this->pdo->prepare('SELECT r.id rule_id,r.location_id,r.gift_id,r.campaign_role,r.numerator,r.denominator,r.active,g.id,g.name,g.image_path,g.display_order FROM gift_probability_rules r JOIN gifts g ON g.id=r.gift_id WHERE r.location_id=? AND g.deleted_at IS NULL AND g.is_no_prize=0 ORDER BY g.display_order,g.id');
         $stmt->execute($scope === null ? [] : [$scope]);
         return $stmt->fetchAll();
     }

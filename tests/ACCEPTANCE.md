@@ -4,7 +4,7 @@ Use a disposable staging database. Keep production mode enabled when checking er
 
 1. Import schema/seed, create an admin, log in, reject a wrong password, and verify unauthenticated `/admin` redirects to login.
 2. Confirm all state-changing admin forms reject a missing/changed `_csrf` value with HTTP 419.
-3. Create/edit/deactivate a gift. Upload JPEG/PNG/WebP and reject a renamed PHP/text file.
+3. Create/edit/deactivate a gift. Confirm the form exposes only name, description, image, display order and active status; legacy `probability_weight`/`is_no_prize` values must remain unchanged after edits. Upload JPEG/PNG/WebP and reject a renamed PHP/text file.
 4. Set today’s stock to 30, simulate/distribute 10, then change initial to 40: remaining must become 30. Reducing below 10 must fail.
 5. Verify the phone formats documented in `API.md` normalize to one identity; invalid 05/08/short/long numbers return 422.
 6. Spin once and confirm participant, completed participation, spin, stock decrement, and winner (if physical) agree. A second equivalent phone returns 409.
