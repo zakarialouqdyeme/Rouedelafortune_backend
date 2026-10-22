@@ -26,23 +26,35 @@ final class SpinService
         $this->pdo->beginTransaction();
         try {
             $location = $this->resolveLocation($locationId, $site);
+            try {
+                $selection = $this->settings->bool('prize_system_configured', false)
+                    ? $this->selectCampaignAwards($location, date('Y-m-d')) : $this->selectLegacyGift(date('Y-m-d'));
+            } catch (SpinException $e) {
+                // A newly generated fixed batch must survive an unavailable allocated
+                // gift so that the same position remains blocked until replenishment.
+                // No participant, eligibility, spin, award, or stock mutation exists yet.
+                if ($e->errorCode === 'INVENTORY_UNAVAILABLE' && $this->pdo->inTransaction()) {
+                    $this->pdo->commit();
+                }
+                throw $e;
+            }
             $deviceId = $this->resolveDevice($deviceUuid);
             $participantId = $this->upsertParticipant($fullName, $phoneOriginal, $phone);
             $participationId = $this->reserveParticipation($participantId, $phone, $deviceId, $location ? (int) $location['id'] : null);
-            $selection = $this->settings->bool('prize_system_configured', false)
-                ? $this->selectCampaignAwards($location, date('Y-m-d')) : $this->selectLegacyGift(date('Y-m-d'));
+
+            $award = $this->singleWinningAward($selection);
 
             $agent = function_exists('mb_substr') ? mb_substr((string) $userAgent, 0, 500) : substr((string) $userAgent, 0, 500);
             $spin = $this->pdo->prepare('INSERT INTO spins (participant_id,participation_id,device_id,location_id,gift_id,result,distribution_mode,ip_address,user_agent,created_at) VALUES (?,?,?,?,?,?,?,?,?,NOW())');
             $spin->execute([$participantId, $participationId, $deviceId, $location['id'] ?? null, $selection['wheel_gift']['id'], $selection['result'], $selection['mode'], $ip, $agent]);
             $spinId = (int) $this->pdo->lastInsertId();
 
-            foreach ($selection['awards'] as $award) {
+            if ($award !== null) {
                 $deduct = $this->pdo->prepare('UPDATE gift_daily_stock SET remaining_stock=remaining_stock-?,updated_at=NOW() WHERE id=? AND remaining_stock>=?');
-                $deduct->execute([$award['quantity'], $award['stock_id'], $award['quantity']]);
+                $deduct->execute([1, $award['stock_id'], 1]);
                 if ($deduct->rowCount() !== 1) throw new SpinException('INVENTORY_UNAVAILABLE', 'Le stock requis n’est plus disponible.', 409);
-                $this->pdo->prepare("INSERT INTO spin_awards (spin_id,gift_id,quantity,collection_status,created_at,updated_at) VALUES (?,?,?,'pending',NOW(),NOW())")
-                    ->execute([$spinId, $award['id'], $award['quantity']]);
+                $this->pdo->prepare("INSERT INTO spin_awards (spin_id,gift_id,quantity,collection_status,created_at,updated_at) VALUES (?,?,1,'pending',NOW(),NOW())")
+                    ->execute([$spinId, $award['id']]);
             }
 
             $winnerData = null;
@@ -116,28 +128,34 @@ final class SpinService
         $rules = $probabilities->effectiveRules((int) $location['id']);
         try { $analysis = GiftProbabilityService::analyse($rules, (int) $this->settings->get('fixed_max_batch_size', GiftProbabilityService::DEFAULT_MAX_BATCH)); }
         catch (\RuntimeException $e) { throw new SpinException('PRIZE_CONFIGURATION_INCOMPLETE', $e->getMessage(), 503); }
-        $base = $analysis['guaranteed'];
+        $default = $analysis['guaranteed'];
         $mode = in_array($location['distribution_mode_override'], [PrizeDistributionService::RANDOM, PrizeDistributionService::FIXED], true)
             ? $location['distribution_mode_override'] : (string) $this->settings->get('campaign_prize_mode', PrizeDistributionService::RANDOM);
         if (!in_array($mode, [PrizeDistributionService::RANDOM, PrizeDistributionService::FIXED], true)) $mode = PrizeDistributionService::RANDOM;
-        $bonusGiftId = GiftProbabilityService::draw($analysis); $fixed = [];
+        $selectedGiftId = GiftProbabilityService::draw($analysis); $fixed = [];
         if ($mode === PrizeDistributionService::FIXED) {
-            $fixed = $this->nextFixedPosition((int) $location['id'], $analysis); $bonusGiftId = $fixed['gift_id'] !== null ? (int) $fixed['gift_id'] : null;
-            if (!empty($fixed['base_gift_id']) && (int)$fixed['base_gift_id'] !== (int)$base['gift_id']) $base=$this->physicalGift((int)$fixed['base_gift_id']);
+            $fixed = $this->nextFixedPosition((int) $location['id'], $analysis); $selectedGiftId = $fixed['gift_id'] !== null ? (int) $fixed['gift_id'] : null;
+            if (!empty($fixed['base_gift_id']) && (int)$fixed['base_gift_id'] !== (int)$default['gift_id']) $default=$this->physicalGift((int)$fixed['base_gift_id']);
         }
-        $baseStock = $this->stockFor((int) $location['id'], (int) $base['gift_id'], $date);
-        if (!$baseStock || (int) $baseStock['remaining_stock'] < 1) throw new SpinException('INVENTORY_UNAVAILABLE', 'Le cadeau garanti est épuisé dans ce point de vente.', 409);
-        $awards = [$base + ['quantity' => 1, 'stock_id' => $baseStock['id']]]; $wheel = $base;
-        if ($bonusGiftId !== null) {
-            $bonus = null; foreach ($analysis['bonuses'] as $candidate) if ((int) $candidate['gift_id'] === $bonusGiftId) { $bonus=$candidate; break; }
-            if (!$bonus && $mode===PrizeDistributionService::FIXED) $bonus=$this->physicalGift($bonusGiftId);
-            if (!$bonus) throw new SpinException('PRIZE_CONFIGURATION_INCOMPLETE', 'Le cadeau bonus n’est plus configuré.', 503);
-            $bonusStock = $this->stockFor((int) $location['id'], (int) $bonus['gift_id'], $date);
-            if (!$bonusStock || (int) $bonusStock['remaining_stock'] < 1) {
-                if ($mode === PrizeDistributionService::FIXED) throw new SpinException('INVENTORY_UNAVAILABLE', 'Le bonus requis par le lot garanti est épuisé.', 409);
-            } else { $awards[] = $bonus + ['quantity' => 1, 'stock_id' => $bonusStock['id']]; $wheel = $bonus; }
+        $defaultStock = $this->stockFor((int) $location['id'], (int) $default['gift_id'], $date);
+        if (!$defaultStock || (int) $defaultStock['remaining_stock'] < 1) throw new SpinException('INVENTORY_UNAVAILABLE', 'Le cadeau par défaut est épuisé dans ce point de vente.', 409);
+
+        $selected = $default;
+        $selectedStock = $defaultStock;
+        if ($selectedGiftId !== null && $selectedGiftId !== (int) $default['gift_id']) {
+            $special = null; foreach ($analysis['bonuses'] as $candidate) if ((int) $candidate['gift_id'] === $selectedGiftId) { $special=$candidate; break; }
+            if (!$special && $mode===PrizeDistributionService::FIXED) $special=$this->physicalGift($selectedGiftId);
+            if (!$special) throw new SpinException('PRIZE_CONFIGURATION_INCOMPLETE', 'Le cadeau spécial n’est plus configuré.', 503);
+            $specialStock = $this->stockFor((int) $location['id'], (int) $special['gift_id'], $date);
+            if (!$specialStock || (int) $specialStock['remaining_stock'] < 1) {
+                if ($mode === PrizeDistributionService::FIXED) throw new SpinException('INVENTORY_UNAVAILABLE', 'Le cadeau spécial requis par le lot garanti est épuisé.', 409);
+            } else {
+                $selected = $special;
+                $selectedStock = $specialStock;
+            }
         }
-        return ['result'=>'winner','mode'=>$mode,'wheel_gift'=>$wheel,'awards'=>$awards,'fixed_position_id'=>$fixed['position_id']??null,'fixed_batch_id'=>$fixed['batch_id']??null];
+        $award = $selected + ['quantity' => 1, 'stock_id' => $selectedStock['id']];
+        return ['result'=>'winner','mode'=>$mode,'wheel_gift'=>$selected,'awards'=>[$award],'fixed_position_id'=>$fixed['position_id']??null,'fixed_batch_id'=>$fixed['batch_id']??null];
     }
 
     private function stockFor(int $locationId, int $giftId, string $date): array|false
@@ -173,6 +191,22 @@ final class SpinService
         $pick=random_int(1,$total); $gift=null; foreach($gifts as $candidate){$pick-=max(0,(int)$candidate['probability_weight']);if($pick<=0){$gift=$candidate;break;}}
         if(!$gift) throw new SpinException('SERVER_ERROR','Sélection impossible.',500); $winner=!(bool)$gift['is_no_prize'];
         return ['result'=>$winner?'winner':'no_prize','mode'=>'legacy_weighted','wheel_gift'=>$gift,'awards'=>$winner?[$gift+['quantity'=>1]]:[]];
+    }
+
+    private function singleWinningAward(array $selection): ?array
+    {
+        $awards = array_values((array) ($selection['awards'] ?? []));
+        if (($selection['result'] ?? null) !== 'winner') {
+            if ($awards !== []) throw new SpinException('SERVER_ERROR', 'Un résultat non gagnant ne peut pas contenir de cadeau.', 500);
+            return null;
+        }
+        if (count($awards) !== 1 || (int) ($awards[0]['quantity'] ?? 0) !== 1) {
+            throw new SpinException('SERVER_ERROR', 'Une participation gagnante doit attribuer exactement un cadeau.', 500);
+        }
+        if ((int) ($selection['wheel_gift']['id'] ?? 0) !== (int) ($awards[0]['id'] ?? 0) || empty($awards[0]['stock_id'])) {
+            throw new SpinException('SERVER_ERROR', 'Le cadeau attribué ne correspond pas au résultat de la roue.', 500);
+        }
+        return $awards[0];
     }
 
     private function resolveDevice(?string $uuid): ?int

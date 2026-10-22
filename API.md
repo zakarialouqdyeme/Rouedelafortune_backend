@@ -58,7 +58,6 @@ Réponse gagnante :
     "distribution_mode": "fixed_quota",
     "gift": {"id": 8, "gift_id": 8, "name": "Tablier", "image_url": null},
     "awards": [
-      {"gift_id": 7, "id": 7, "name": "Boîte plastique", "image_url": null, "quantity": 1},
       {"gift_id": 8, "id": 8, "name": "Tablier", "image_url": null, "quantity": 1}
     ],
     "winner": {"reference_code": "WIN-20261021-ABC123"}
@@ -66,12 +65,12 @@ Réponse gagnante :
 }
 ```
 
-`gift` est le segment à animer. `awards` est la liste physique complète. Après activation du nouveau système, toute participation réussie reçoit le cadeau configuré comme `guaranteed` et éventuellement un seul cadeau `bonus`. Les noms, identifiants et fractions ne sont jamais codés en dur. Avant sa configuration explicite, l’ancien contrat pondéré reste actif et les clients existants peuvent encore omettre le point de vente.
+`gift` est le segment à animer et correspond toujours à l’unique élément de `awards` pour un nouveau gain configuré. Le rôle interne `guaranteed` désigne le cadeau par défaut et le rôle `bonus` un cadeau spécial qui le remplace lorsqu’il est sélectionné. Chaque nouveau gain contient exactement une ligne `spin_awards` de quantité 1. Les noms, identifiants et fractions ne sont jamais codés en dur. Les anciens enregistrements à plusieurs cadeaux restent lisibles sans être modifiés.
 
 ## Modes
 
-- `random_probability` : les fractions `X/Y` actives sont réduites, converties en plages entières disjointes sur leur PPCM, puis un unique `random_int(1, PPCM)` choisit au plus un bonus. Le reliquat est « cadeau garanti seul ». Un bonus épuisé devient base seule sans modifier les autres plages.
-- `fixed_quota` : le PPCM des dénominateurs simplifiés définit la longueur exacte du lot. Le quota de chaque bonus est `numérateur × longueur / dénominateur`. La permutation et chaque position sont persistées par point de vente. Un bonus requis mais épuisé renvoie `INVENTORY_UNAVAILABLE` sans consommer la position ni le téléphone. Un lot commencé conserve son instantané après toute modification de configuration.
+- `random_probability` : les fractions `X/Y` actives sont réduites, converties en plages entières disjointes sur leur PPCM, puis un unique `random_int(1, PPCM)` choisit un cadeau spécial ou le cadeau par défaut. Un cadeau spécial épuisé devient le cadeau par défaut sans modifier les autres plages.
+- `fixed_quota` : le PPCM des dénominateurs simplifiés définit la longueur exacte du lot. Chaque position contient un seul résultat. Le quota de chaque cadeau spécial est `numérateur × longueur / dénominateur`, et le reliquat contient le cadeau par défaut. La permutation et chaque position sont persistées par point de vente. Un cadeau spécial requis mais épuisé renvoie `INVENTORY_UNAVAILABLE` sans consommer la position ni le téléphone. Un lot commencé conserve son instantané après toute modification de configuration.
 - `legacy_weighted` : uniquement pour compatibilité tant que la nouvelle configuration n’est pas activée et pour l’historique.
 
 `GET /api/wheel` accepte facultativement `site=CODE` ou `location_id=ID` afin de représenter les résultats actifs de la configuration effective du point de vente. Les fractions, stocks et positions futures ne sont pas exposés.

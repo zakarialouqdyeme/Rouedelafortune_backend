@@ -8,6 +8,8 @@ use App\Services\PhoneNormalizer;
 use App\Services\CsvService;
 use App\Services\LocationService;
 use App\Services\GiftProbabilityService;
+use App\Services\SpinException;
+use App\Services\SpinService;
 
 $normalizer = new PhoneNormalizer();
 $cases = [
@@ -79,6 +81,19 @@ foreach (['javascript:alert(1)','https://user:pass@example.com/','https://exampl
 }
 if (App\Config\Config::get('app.env', 'production') === 'production') {
     try { LocationService::normalizeFrontendUrl('http://example.com/app'); fwrite(STDERR,"FAIL production HTTP URL accepted.\n"); exit(1); } catch (InvalidArgumentException) {}
+}
+$spinReflection = new ReflectionClass(SpinService::class);
+$spinWithoutDatabase = $spinReflection->newInstanceWithoutConstructor();
+$singleAward = $spinReflection->getMethod('singleWinningAward');
+$gift = ['id'=>2,'gift_id'=>2,'name'=>'Mug','quantity'=>1,'stock_id'=>22];
+$validatedAward = $singleAward->invoke($spinWithoutDatabase, ['result'=>'winner','wheel_gift'=>$gift,'awards'=>[$gift]]);
+if ((int)$validatedAward['id'] !== 2 || (int)$validatedAward['quantity'] !== 1) { fwrite(STDERR,"FAIL one-gift invariant rejected a valid award.\n"); exit(1); }
+foreach ([
+    ['result'=>'winner','wheel_gift'=>$gift,'awards'=>[$gift,array_merge($gift,['id'=>3,'gift_id'=>3,'stock_id'=>23])]],
+    ['result'=>'winner','wheel_gift'=>$gift,'awards'=>[array_merge($gift,['quantity'=>2])]],
+    ['result'=>'winner','wheel_gift'=>$gift,'awards'=>[array_merge($gift,['id'=>3,'gift_id'=>3])]],
+] as $invalidSelection) {
+    try { $singleAward->invoke($spinWithoutDatabase, $invalidSelection); fwrite(STDERR,"FAIL invalid multi-gift selection accepted.\n"); exit(1); } catch (SpinException) {}
 }
 fwrite(STDOUT,"Configurable probability, dynamic batch, and frontend URL tests passed.\n");
 
