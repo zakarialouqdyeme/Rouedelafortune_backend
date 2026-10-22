@@ -3,7 +3,7 @@
 -- https://www.phpmyadmin.net/
 --
 -- Host: localhost
--- Generation Time: Oct 22, 2026 at 08:01 AM
+-- Generation Time: Oct 22, 2026 at 11:52 PM
 -- Server version: 10.4.28-MariaDB
 -- PHP Version: 8.2.4
 
@@ -44,7 +44,7 @@ CREATE TABLE `admins` (
 --
 
 INSERT INTO `admins` (`id`, `name`, `email`, `password_hash`, `role`, `active`, `last_login_at`, `created_at`, `updated_at`) VALUES
-(1, 'zakariae', 'admin@gmail.com', '$2y$10$iXAcKas.o.16qKA6X7dpdeT0sAQk75h2Insy8/BC8n38Cf/8AI/Z2', 'super_admin', 1, '2026-10-22 05:59:08', '2026-10-16 03:22:02', '2026-10-22 05:59:08');
+(1, 'zakariae', 'admin@gmail.com', '$2y$10$iXAcKas.o.16qKA6X7dpdeT0sAQk75h2Insy8/BC8n38Cf/8AI/Z2', 'super_admin', 1, '2026-10-22 22:45:58', '2026-10-16 03:22:02', '2026-10-22 22:45:58');
 
 -- --------------------------------------------------------
 
@@ -100,7 +100,9 @@ INSERT INTO `admin_audit_logs` (`id`, `admin_id`, `action`, `entity_type`, `enti
 (31, 1, 'location_removed', 'location', 11, '{\"mode\":\"delete\"}', '2026-10-22 06:19:37'),
 (32, 1, 'gift_created', 'gift', 10, NULL, '2026-10-22 06:27:41'),
 (33, 1, 'gift_toggled', 'gift', 10, NULL, '2026-10-22 06:27:50'),
-(34, 1, 'gift_removed', 'gift', 10, '{\"mode\":\"delete\"}', '2026-10-22 06:27:52');
+(34, 1, 'gift_removed', 'gift', 10, '{\"mode\":\"delete\"}', '2026-10-22 06:27:52'),
+(35, 1, 'gift_removed', 'gift', 4, '{\"mode\":\"archive\"}', '2026-10-22 20:43:11'),
+(36, 1, 'settings_updated', 'settings', NULL, '{\"old_mode\":\"fixed_quota\",\"new_mode\":\"fixed_quota\"}', '2026-10-22 21:00:33');
 
 -- --------------------------------------------------------
 
@@ -125,7 +127,9 @@ CREATE TABLE `devices` (
 INSERT INTO `devices` (`id`, `device_uuid`, `name`, `active`, `last_seen_at`, `created_at`, `updated_at`) VALUES
 (1, '8e288e6e-af61-48ad-95de-23c9757c4ecb', NULL, 1, '2026-10-16 04:55:43', '2026-10-16 04:53:41', '2026-10-16 04:55:43'),
 (2, '4f32d154-4c5b-48dc-a3e7-fffb85c7c2a7', NULL, 1, '2026-10-22 06:22:37', '2026-10-22 04:02:13', '2026-10-22 06:22:37'),
-(3, '8a93fb1d-ef3f-4cd5-9007-0c6f6168085b', NULL, 1, '2026-10-22 06:55:12', '2026-10-22 06:54:47', '2026-10-22 06:55:12');
+(3, '8a93fb1d-ef3f-4cd5-9007-0c6f6168085b', NULL, 1, '2026-10-22 06:55:12', '2026-10-22 06:54:47', '2026-10-22 06:55:12'),
+(4, '71b82565-e545-4adc-8ced-42e39c0863eb', NULL, 1, '2026-10-22 21:09:53', '2026-10-22 21:09:53', '2026-10-22 21:09:53'),
+(5, '408e859f-01f9-4f7a-beab-9a9422386156', NULL, 1, '2026-10-22 22:45:33', '2026-10-22 22:45:33', '2026-10-22 22:45:33');
 
 -- --------------------------------------------------------
 
@@ -151,7 +155,7 @@ CREATE TABLE `fixed_batches` (
 --
 
 INSERT INTO `fixed_batches` (`id`, `location_id`, `batch_number`, `configuration_version`, `batch_length`, `configuration_snapshot`, `status`, `completed_at`, `created_at`, `updated_at`) VALUES
-(1, 9, 1, 4, 20, '{\"scale\":20,\"guaranteed_gift_id\":1,\"quotas\":{\"2\":1,\"3\":2}}', 'active', NULL, '2026-10-22 04:02:13', '2026-10-22 06:55:12'),
+(1, 9, 1, 4, 20, '{\"scale\":20,\"guaranteed_gift_id\":1,\"quotas\":{\"2\":1,\"3\":2}}', 'active', NULL, '2026-10-22 04:02:13', '2026-10-22 22:45:33'),
 (2, 1, 1, 4, 20, '{\"scale\":20,\"guaranteed_gift_id\":1,\"quotas\":{\"2\":1,\"3\":2}}', 'active', NULL, '2026-10-22 06:54:24', '2026-10-22 06:54:24');
 
 -- --------------------------------------------------------
@@ -191,8 +195,8 @@ INSERT INTO `fixed_batch_positions` (`id`, `batch_id`, `position_number`, `outco
 (13, 1, 13, 'base', NULL, 43, '2026-10-22 06:22:37', '2026-10-22 04:02:13'),
 (14, 1, 14, 'bonus', 3, 44, '2026-10-22 06:54:47', '2026-10-22 04:02:13'),
 (15, 1, 15, 'base', NULL, 45, '2026-10-22 06:55:12', '2026-10-22 04:02:13'),
-(16, 1, 16, 'base', NULL, NULL, NULL, '2026-10-22 04:02:13'),
-(17, 1, 17, 'base', NULL, NULL, NULL, '2026-10-22 04:02:13'),
+(16, 1, 16, 'base', NULL, 46, '2026-10-22 21:09:53', '2026-10-22 04:02:13'),
+(17, 1, 17, 'base', NULL, 47, '2026-10-22 22:45:33', '2026-10-22 04:02:13'),
 (18, 1, 18, 'base', NULL, NULL, NULL, '2026-10-22 04:02:13'),
 (19, 1, 19, 'base', NULL, NULL, NULL, '2026-10-22 04:02:13'),
 (20, 1, 20, 'base', NULL, NULL, NULL, '2026-10-22 04:02:13'),
@@ -245,7 +249,7 @@ INSERT INTO `gifts` (`id`, `name`, `description`, `image_path`, `probability_wei
 (1, 'Rafia', 'Rafia', 'uploads/gifts/b71b64abd59efa0185a6be138709898d.png', 30, 0, 1, 1, NULL, '2026-10-16 02:21:21', '2026-10-16 03:43:30'),
 (2, 'Mug', 'Mug promotionnel', 'uploads/gifts/64b9fbae7f1659dc022456db9f54cd53.png', 20, 0, 1, 2, NULL, '2026-10-16 02:21:21', '2026-10-16 03:49:17'),
 (3, 'AirPods', 'Écouteurs sans fil', 'uploads/gifts/b8deee611572e4506e86540c1c999d7d.png', 2, 0, 1, 3, NULL, '2026-10-16 02:21:21', '2026-10-16 03:50:31'),
-(4, 'Merci pour votre participation', 'Résultat sans gain', NULL, 60, 1, 0, 4, NULL, '2026-10-16 02:21:21', '2026-10-22 06:03:16');
+(4, 'Merci pour votre participation', 'Résultat sans gain', NULL, 60, 1, 0, 4, '2026-10-22 20:43:11', '2026-10-16 02:21:21', '2026-10-22 20:43:11');
 
 -- --------------------------------------------------------
 
@@ -272,7 +276,7 @@ INSERT INTO `gift_daily_stock` (`id`, `gift_id`, `location_id`, `stock_date`, `i
 (1, 1, NULL, '2026-10-16', 30, 29, '2026-10-16 02:21:21', '2026-10-16 04:53:41'),
 (2, 2, NULL, '2026-10-16', 20, 20, '2026-10-16 02:21:21', '2026-10-16 02:21:21'),
 (3, 3, NULL, '2026-10-16', 2, 2, '2026-10-16 02:21:21', '2026-10-16 02:21:21'),
-(4, 1, 9, '2026-10-22', 30, 16, '2026-10-22 03:02:31', '2026-10-22 06:55:12'),
+(4, 1, 9, '2026-10-22', 30, 14, '2026-10-22 03:02:31', '2026-10-22 22:45:33'),
 (5, 2, 9, '2026-10-22', 50, 49, '2026-10-22 03:02:31', '2026-10-22 04:27:35'),
 (6, 3, 9, '2026-10-22', 10, 8, '2026-10-22 03:02:31', '2026-10-22 06:54:47');
 
@@ -303,7 +307,7 @@ INSERT INTO `gift_probability_rules` (`id`, `location_id`, `gift_id`, `campaign_
 (9, NULL, 1, 'guaranteed', 0, 1, 1, '2026-10-22 03:29:24', '2026-10-22 03:29:24'),
 (10, NULL, 2, 'bonus', 1, 20, 1, '2026-10-22 03:29:24', '2026-10-22 03:29:24'),
 (11, NULL, 3, 'bonus', 1, 10, 1, '2026-10-22 03:29:24', '2026-10-22 03:29:24'),
-(12, NULL, 4, 'disabled', 0, 1, 0, '2026-10-22 03:29:24', '2026-10-22 03:29:24');
+(12, NULL, 4, 'disabled', 0, 1, 0, '2026-10-22 03:29:24', '2026-10-22 20:43:11');
 
 -- --------------------------------------------------------
 
@@ -378,7 +382,9 @@ INSERT INTO `participants` (`id`, `full_name`, `phone_original`, `phone_normaliz
 (42, 'Zakaria Louqdyeme Louqdyeme', '0636327966', '212636327966', NULL, NULL, '2026-10-22 05:59:36', '2026-10-22 05:59:36'),
 (43, 'Zakaria Louqdyeme Louqdyeme', '0636327967', '212636327967', NULL, NULL, '2026-10-22 06:22:37', '2026-10-22 06:22:37'),
 (44, 'Test Tedt', '0698959325', '212698959325', NULL, NULL, '2026-10-22 06:54:47', '2026-10-22 06:54:47'),
-(45, 'Tttt Ttt', '0698959663', '212698959663', NULL, NULL, '2026-10-22 06:55:12', '2026-10-22 06:55:12');
+(45, 'Tttt Ttt', '0698959663', '212698959663', NULL, NULL, '2026-10-22 06:55:12', '2026-10-22 06:55:12'),
+(46, 'Yy Tt', '0696959863', '212696959863', NULL, NULL, '2026-10-22 21:09:53', '2026-10-22 21:09:53'),
+(47, 'Yyy Tt', '0696989695', '212696989695', NULL, NULL, '2026-10-22 22:45:33', '2026-10-22 22:45:33');
 
 -- --------------------------------------------------------
 
@@ -422,7 +428,42 @@ INSERT INTO `participations` (`id`, `participant_id`, `phone_normalized`, `statu
 (42, 42, '212636327966', 'completed', 2, 9, '2026-10-22 05:59:36', '2026-10-22 05:59:36', NULL, '2026-10-22 05:59:36', '2026-10-22 05:59:36'),
 (43, 43, '212636327967', 'completed', 2, 9, '2026-10-22 06:22:37', '2026-10-22 06:22:37', NULL, '2026-10-22 06:22:37', '2026-10-22 06:22:37'),
 (44, 44, '212698959325', 'completed', 3, 9, '2026-10-22 06:54:47', '2026-10-22 06:54:47', NULL, '2026-10-22 06:54:47', '2026-10-22 06:54:47'),
-(45, 45, '212698959663', 'completed', 3, 9, '2026-10-22 06:55:12', '2026-10-22 06:55:12', NULL, '2026-10-22 06:55:12', '2026-10-22 06:55:12');
+(45, 45, '212698959663', 'completed', 3, 9, '2026-10-22 06:55:12', '2026-10-22 06:55:12', NULL, '2026-10-22 06:55:12', '2026-10-22 06:55:12'),
+(46, 46, '212696959863', 'completed', 4, 9, '2026-10-22 21:09:53', '2026-10-22 21:09:53', NULL, '2026-10-22 21:09:53', '2026-10-22 21:09:53'),
+(47, 47, '212696989695', 'completed', 5, 9, '2026-10-22 22:45:33', '2026-10-22 22:45:33', NULL, '2026-10-22 22:45:33', '2026-10-22 22:45:33');
+
+-- --------------------------------------------------------
+
+--
+-- Table structure for table `receipts`
+--
+
+CREATE TABLE `receipts` (
+  `id` bigint(20) UNSIGNED NOT NULL,
+  `public_id` char(32) NOT NULL,
+  `token_hash` char(64) NOT NULL,
+  `private_path` varchar(255) NOT NULL,
+  `mime_type` varchar(32) NOT NULL,
+  `file_size` int(10) UNSIGNED NOT NULL,
+  `phone_normalized` varchar(20) NOT NULL,
+  `location_id` bigint(20) UNSIGNED NOT NULL,
+  `participation_id` bigint(20) UNSIGNED DEFAULT NULL,
+  `device_uuid` varchar(191) DEFAULT NULL,
+  `request_ip_hash` char(64) DEFAULT NULL,
+  `status` enum('pending','claimed','expired') NOT NULL DEFAULT 'pending',
+  `expires_at` datetime NOT NULL,
+  `uploaded_at` datetime NOT NULL,
+  `claimed_at` datetime DEFAULT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+--
+-- Dumping data for table `receipts`
+--
+
+INSERT INTO `receipts` (`id`, `public_id`, `token_hash`, `private_path`, `mime_type`, `file_size`, `phone_normalized`, `location_id`, `participation_id`, `device_uuid`, `request_ip_hash`, `status`, `expires_at`, `uploaded_at`, `claimed_at`) VALUES
+(1, '5ee4a87586da9d0f88cdc3908521e4b9', 'f9d132a9dbcc380f603bb78c03c7a765136e35557940fa871c05c4814b715420', '2ce16aed5f78eb87dc7fb7809f5a659c91cdc30030a0f90b.jpg', 'image/jpeg', 3848782, '212696959863', 9, 46, '71b82565-e545-4adc-8ced-42e39c0863eb', '7a6d80e050b1031184c91006bbc74e538f1ad12be5dfae36bac65147ce4b588a', 'claimed', '2026-10-22 21:24:48', '2026-10-22 21:09:48', '2026-10-22 21:09:53'),
+(2, '8a82792e12ac460b63865ef1ac51a3a0', 'd94c6ee0628a88b84a8a09abd11cd30639f6387dda62104682a3973d3b0aa5e5', 'aad8d93ab75752ffd0158289db70e8b41b7a0798a7dacff9.png', 'image/png', 1129, '212699999998', 1, NULL, '00000000-0000-4000-8000-000000000001', 'bd211e6143a1b6aecbd3b77aa59fc1bc8ee861908178b9be38c3efe59225a28c', 'expired', '2026-10-22 21:57:31', '2026-10-22 21:42:31', NULL),
+(3, 'f9cc4b858f9158f845482a3c01072144', '6f322bfd4d0356b4f20eccd3e72012ee4f6f529402c3286197c75896928f48fa', '3a7bc9c76ff9e46637c1a34fc7f1ef26e04655c088ecf299.jpg', 'image/jpeg', 582583, '212696989695', 9, 47, '408e859f-01f9-4f7a-beab-9a9422386156', 'bd211e6143a1b6aecbd3b77aa59fc1bc8ee861908178b9be38c3efe59225a28c', 'claimed', '2026-10-22 23:00:28', '2026-10-22 22:45:28', '2026-10-22 22:45:33');
 
 -- --------------------------------------------------------
 
@@ -442,23 +483,23 @@ CREATE TABLE `settings` (
 --
 
 INSERT INTO `settings` (`id`, `setting_key`, `setting_value`, `updated_at`) VALUES
-(1, 'campaign_name', 'Roue de la Fortune', '2026-10-22 03:44:25'),
-(2, 'campaign_description', 'Tentez votre chance et gagnez un cadeau.', '2026-10-22 03:44:25'),
-(3, 'campaign_active', '1', '2026-10-22 03:44:25'),
-(4, 'timezone', 'Africa/Casablanca', '2026-10-22 03:44:25'),
-(5, 'max_spins_per_phone', '1', '2026-10-22 03:44:25'),
-(6, 'allow_admin_reset', '1', '2026-10-22 03:44:25'),
-(7, 'device_validation_enabled', '0', '2026-10-22 03:44:25'),
-(8, 'logo_path', 'uploads/branding/c5228eb5313e609d2282fc5a3d514871.png', '2026-10-22 03:44:25'),
-(9, 'primary_color', '#4a4a4a', '2026-10-22 03:44:25'),
-(19, 'web_frontend_base_url', 'http://192.168.11.114:8081/', '2026-10-22 03:44:25'),
-(20, 'campaign_prize_mode', 'fixed_quota', '2026-10-22 03:44:25'),
+(1, 'campaign_name', 'Roue de la Fortune', '2026-10-22 21:00:33'),
+(2, 'campaign_description', 'Tentez votre chance et gagnez un cadeau.', '2026-10-22 21:00:33'),
+(3, 'campaign_active', '1', '2026-10-22 21:00:33'),
+(4, 'timezone', 'Africa/Casablanca', '2026-10-22 21:00:33'),
+(5, 'max_spins_per_phone', '1', '2026-10-22 21:00:33'),
+(6, 'allow_admin_reset', '1', '2026-10-22 21:00:33'),
+(7, 'device_validation_enabled', '0', '2026-10-22 21:00:33'),
+(8, 'logo_path', 'uploads/branding/c5228eb5313e609d2282fc5a3d514871.png', '2026-10-22 21:00:33'),
+(9, 'primary_color', '#4a4a4a', '2026-10-22 21:00:33'),
+(19, 'web_frontend_base_url', 'http://192.168.11.234:8081/', '2026-10-22 21:00:33'),
+(20, 'campaign_prize_mode', 'fixed_quota', '2026-10-22 21:00:33'),
 (21, 'guaranteed_base_gift_id', '0', '2026-10-21 23:38:05'),
 (22, 'apron_bonus_gift_id', '0', '2026-10-21 23:38:05'),
 (23, 'trivet_bonus_gift_id', '0', '2026-10-21 23:38:05'),
 (24, 'prize_system_configured', '1', '2026-10-22 03:29:24'),
 (40, 'gift_probability_config_version', '4', '2026-10-22 03:29:24'),
-(41, 'fixed_max_batch_size', '10000', '2026-10-22 03:44:25'),
+(41, 'fixed_max_batch_size', '10000', '2026-10-22 21:00:33'),
 (86, 'campaign_reset_lock', '0', '2026-10-22 05:19:27');
 
 -- --------------------------------------------------------
@@ -502,7 +543,9 @@ INSERT INTO `spins` (`id`, `participant_id`, `participation_id`, `device_id`, `l
 (42, 42, 42, 2, 9, 1, 'winner', 'fixed_quota', '::1', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36', '2026-10-22 05:59:36'),
 (43, 43, 43, 2, 9, 1, 'winner', 'fixed_quota', '::1', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36', '2026-10-22 06:22:37'),
 (44, 44, 44, 3, 9, 3, 'winner', 'fixed_quota', '192.168.11.115', 'okhttp/4.9.2', '2026-10-22 06:54:47'),
-(45, 45, 45, 3, 9, 1, 'winner', 'fixed_quota', '192.168.11.115', 'okhttp/4.9.2', '2026-10-22 06:55:12');
+(45, 45, 45, 3, 9, 1, 'winner', 'fixed_quota', '192.168.11.115', 'okhttp/4.9.2', '2026-10-22 06:55:12'),
+(46, 46, 46, 4, 9, 1, 'winner', 'fixed_quota', '192.168.11.236', 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_6_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/155.0.8059.37 Mobile/15E148 Safari/604.1', '2026-10-22 21:09:53'),
+(47, 47, 47, 5, 9, 1, 'winner', 'fixed_quota', '192.168.11.248', 'okhttp/4.9.2', '2026-10-22 22:45:33');
 
 -- --------------------------------------------------------
 
@@ -543,7 +586,9 @@ INSERT INTO `spin_awards` (`id`, `spin_id`, `gift_id`, `quantity`, `collection_s
 (15, 42, 1, 1, 'pending', NULL, '2026-10-22 05:59:36', '2026-10-22 05:59:36'),
 (16, 43, 1, 1, 'pending', NULL, '2026-10-22 06:22:37', '2026-10-22 06:22:37'),
 (17, 44, 3, 1, 'pending', NULL, '2026-10-22 06:54:47', '2026-10-22 06:54:47'),
-(18, 45, 1, 1, 'pending', NULL, '2026-10-22 06:55:12', '2026-10-22 06:55:12');
+(18, 45, 1, 1, 'pending', NULL, '2026-10-22 06:55:12', '2026-10-22 06:55:12'),
+(19, 46, 1, 1, 'pending', NULL, '2026-10-22 21:09:53', '2026-10-22 21:09:53'),
+(20, 47, 1, 1, 'pending', NULL, '2026-10-22 22:45:33', '2026-10-22 22:45:33');
 
 -- --------------------------------------------------------
 
@@ -587,7 +632,9 @@ INSERT INTO `winners` (`id`, `spin_id`, `participant_id`, `gift_id`, `location_i
 (40, 42, 42, 1, 9, 'WIN-20261022-32B999', 'won', '2026-10-22 05:59:36', NULL, NULL, NULL, '2026-10-22 05:59:36', '2026-10-22 05:59:36'),
 (41, 43, 43, 1, 9, 'WIN-20261022-B74448', 'won', '2026-10-22 06:22:37', NULL, NULL, NULL, '2026-10-22 06:22:37', '2026-10-22 06:22:37'),
 (42, 44, 44, 3, 9, 'WIN-20261022-72C619', 'won', '2026-10-22 06:54:47', NULL, NULL, NULL, '2026-10-22 06:54:47', '2026-10-22 06:54:47'),
-(43, 45, 45, 1, 9, 'WIN-20261022-6ECD26', 'won', '2026-10-22 06:55:12', NULL, NULL, NULL, '2026-10-22 06:55:12', '2026-10-22 06:55:12');
+(43, 45, 45, 1, 9, 'WIN-20261022-6ECD26', 'won', '2026-10-22 06:55:12', NULL, NULL, NULL, '2026-10-22 06:55:12', '2026-10-22 06:55:12'),
+(44, 46, 46, 1, 9, 'WIN-20261022-83F54A', 'won', '2026-10-22 21:09:53', NULL, NULL, NULL, '2026-10-22 21:09:53', '2026-10-22 21:09:53'),
+(45, 47, 47, 1, 9, 'WIN-20261022-9C5DAD', 'won', '2026-10-22 22:45:33', NULL, NULL, NULL, '2026-10-22 22:45:33', '2026-10-22 22:45:33');
 
 --
 -- Indexes for dumped tables
@@ -690,6 +737,18 @@ ALTER TABLE `participations`
   ADD KEY `idx_participation_location_date` (`location_id`,`created_at`);
 
 --
+-- Indexes for table `receipts`
+--
+ALTER TABLE `receipts`
+  ADD PRIMARY KEY (`id`),
+  ADD UNIQUE KEY `uq_receipts_public_id` (`public_id`),
+  ADD UNIQUE KEY `uq_receipts_token_hash` (`token_hash`),
+  ADD UNIQUE KEY `uq_receipts_participation` (`participation_id`),
+  ADD KEY `idx_receipts_phone_status` (`phone_normalized`,`status`,`expires_at`),
+  ADD KEY `idx_receipts_location_status` (`location_id`,`status`,`expires_at`),
+  ADD KEY `idx_receipts_ip_uploaded` (`request_ip_hash`,`uploaded_at`);
+
+--
 -- Indexes for table `settings`
 --
 ALTER TABLE `settings`
@@ -742,13 +801,13 @@ ALTER TABLE `admins`
 -- AUTO_INCREMENT for table `admin_audit_logs`
 --
 ALTER TABLE `admin_audit_logs`
-  MODIFY `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=35;
+  MODIFY `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=37;
 
 --
 -- AUTO_INCREMENT for table `devices`
 --
 ALTER TABLE `devices`
-  MODIFY `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=4;
+  MODIFY `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=6;
 
 --
 -- AUTO_INCREMENT for table `fixed_batches`
@@ -790,25 +849,31 @@ ALTER TABLE `locations`
 -- AUTO_INCREMENT for table `participants`
 --
 ALTER TABLE `participants`
-  MODIFY `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=46;
+  MODIFY `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=48;
 
 --
 -- AUTO_INCREMENT for table `participations`
 --
 ALTER TABLE `participations`
-  MODIFY `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=46;
+  MODIFY `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=48;
+
+--
+-- AUTO_INCREMENT for table `receipts`
+--
+ALTER TABLE `receipts`
+  MODIFY `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=4;
 
 --
 -- AUTO_INCREMENT for table `settings`
 --
 ALTER TABLE `settings`
-  MODIFY `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=87;
+  MODIFY `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=99;
 
 --
 -- AUTO_INCREMENT for table `spins`
 --
 ALTER TABLE `spins`
-  MODIFY `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=46;
+  MODIFY `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=48;
 
 --
 -- AUTO_INCREMENT for table `spin_awards`
@@ -820,7 +885,7 @@ ALTER TABLE `spin_awards`
 -- AUTO_INCREMENT for table `winners`
 --
 ALTER TABLE `winners`
-  MODIFY `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=44;
+  MODIFY `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=46;
 
 --
 -- Constraints for dumped tables
@@ -867,6 +932,13 @@ ALTER TABLE `participations`
   ADD CONSTRAINT `fk_participation_device` FOREIGN KEY (`device_id`) REFERENCES `devices` (`id`) ON DELETE SET NULL,
   ADD CONSTRAINT `fk_participation_location` FOREIGN KEY (`location_id`) REFERENCES `locations` (`id`),
   ADD CONSTRAINT `fk_participation_participant` FOREIGN KEY (`participant_id`) REFERENCES `participants` (`id`);
+
+--
+-- Constraints for table `receipts`
+--
+ALTER TABLE `receipts`
+  ADD CONSTRAINT `fk_receipt_location` FOREIGN KEY (`location_id`) REFERENCES `locations` (`id`),
+  ADD CONSTRAINT `fk_receipt_participation` FOREIGN KEY (`participation_id`) REFERENCES `participations` (`id`);
 
 --
 -- Constraints for table `spins`
