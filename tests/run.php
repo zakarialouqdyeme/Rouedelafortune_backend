@@ -10,6 +10,7 @@ use App\Services\LocationService;
 use App\Services\GiftProbabilityService;
 use App\Services\SpinException;
 use App\Services\SpinService;
+use App\Auth\Session;
 
 $normalizer = new PhoneNormalizer();
 $cases = [
@@ -122,3 +123,11 @@ if (!str_contains($statisticsHtml, '0 %') || !str_contains($statisticsHtml, 'Auc
     exit(1);
 }
 fwrite(STDOUT, "Empty statistics rendering test passed.\n");
+
+$settings=['campaign_name'=>'Test','campaign_description'=>'','timezone'=>'Africa/Casablanca','web_frontend_base_url'=>'https://example.com/','campaign_prize_mode'=>'random_probability','fixed_max_batch_size'=>'10000','campaign_active'=>'1','device_validation_enabled'=>'0','allow_admin_reset'=>'1','primary_color'=>'#0f766e'];
+$probabilityAnalysis=null;$resetCounts=['participants'=>0,'participations'=>0,'spins'=>0,'winners'=>0,'fixed_batches'=>0,'gift_daily_stock'=>0];
+$_SESSION['admin']=['id'=>1,'name'=>'Super','email'=>'super@example.test','role'=>'super_admin'];ob_start();require BASE_PATH.'/src/Views/admin/settings.php';$superSettings=ob_get_clean();
+$_SESSION['admin']['role']='admin';ob_start();require BASE_PATH.'/src/Views/admin/settings.php';$adminSettings=ob_get_clean();
+if(!str_contains($superSettings,'Zone dangereuse')||!str_contains($superSettings,'EFFACER TOUT')||str_contains($adminSettings,'Zone dangereuse')){fwrite(STDERR,"FAIL reset danger-zone role visibility.\n");exit(1);}
+unset($_SESSION['admin']);
+fwrite(STDOUT,"Campaign reset role visibility rendering test passed.\n");

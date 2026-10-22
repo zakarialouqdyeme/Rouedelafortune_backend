@@ -38,5 +38,6 @@ match ($route) {
     '/statistics' => $controller->statistics(),
     '/admins' => $controller->admins(),
     '/settings' => $controller->settings(),
+    '/settings/reset' => $controller->campaignReset(),
     default => (static function (): void { http_response_code(404); echo 'Page introuvable.'; })(),
 };

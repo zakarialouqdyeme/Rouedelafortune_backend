@@ -47,11 +47,12 @@ CREATE TABLE locations (
     active TINYINT(1) NOT NULL DEFAULT 1,
     distribution_mode_override ENUM('random_probability','fixed_quota') NULL,
     probability_rules_override TINYINT(1) NOT NULL DEFAULT 0,
+    deleted_at DATETIME NULL,
     created_at DATETIME NOT NULL,
     updated_at DATETIME NOT NULL,
     UNIQUE KEY uq_locations_slug (slug),
     UNIQUE KEY uq_locations_web_link_code (web_link_code),
-    KEY idx_locations_active_name (active,name)
+    KEY idx_locations_active_name (active,deleted_at,name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE gifts (
@@ -63,9 +64,10 @@ CREATE TABLE gifts (
     is_no_prize TINYINT(1) NOT NULL DEFAULT 0,
     active TINYINT(1) NOT NULL DEFAULT 1,
     display_order INT NOT NULL DEFAULT 0,
+    deleted_at DATETIME NULL,
     created_at DATETIME NOT NULL,
     updated_at DATETIME NOT NULL,
-    KEY idx_gifts_wheel (active, display_order),
+    KEY idx_gifts_wheel (active, deleted_at, display_order),
     CONSTRAINT chk_gift_weight CHECK (probability_weight > 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

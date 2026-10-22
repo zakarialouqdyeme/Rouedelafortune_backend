@@ -54,7 +54,7 @@ See [API.md](API.md) for Android integration contracts and error handling.
 
 `participations.active_phone` is a stored generated column that is populated only for `reserved` and `completed` records. Its unique index makes simultaneous equivalent-phone reservations mutually exclusive while allowing a cancelled historical record to remain after an explicit admin reset.
 
-The spin runs as one InnoDB transaction. Eligible daily stock rows are locked with `FOR UPDATE`, weighted selection uses `random_int()`, stock decrement has a positive-stock guard, and spin/winner/completion changes commit together. Any error rolls the whole transaction back.
+The spin runs as one InnoDB transaction. Eligible daily stock rows are locked with `FOR UPDATE`, weighted selection uses `random_int()`, stock decrement has a positive-stock guard, and spin/winner/completion changes commit together. Any error rolls the whole transaction back. Spins also acquire the transaction-scoped `campaign_reset_lock` settings row. A campaign reset acquires the same row before deleting anything, so it waits for in-flight spins and later spins wait until the reset has committed or rolled back.
 
 Cancelling a winner does not return inventory automatically, because the physical prize’s custody may be ambiguous. Adjust stock explicitly on the daily stock page if business staff confirms the item was returned.
 
@@ -62,11 +62,19 @@ Cancelling a winner does not return inventory automatically, because the physica
 
 1. Sauvegardez les fichiers et exportez la base depuis hPanel/phpMyAdmin. Activez une courte fenêtre de maintenance pour éviter un spin pendant la migration.
 2. Téléversez le code en conservant `config/config.php`, `public/uploads/` et `storage/`.
-3. Exécutez une seule fois `database/migrations/2026_10_21_multi_location_prizes.sql`, puis `database/migrations/2026_10_22_configurable_gift_probabilities.sql` dans phpMyAdmin. Ces scripts sont additifs : ils ne suppriment aucune donnée historique. Le second migre les sélections de l’ancienne configuration et fige les lots déjà créés.
+3. Exécutez une seule fois, dans l’ordre, `database/migrations/2026_10_21_multi_location_prizes.sql`, `database/migrations/2026_10_22_configurable_gift_probabilities.sql`, puis `database/migrations/2026_10_22_safe_deletion.sql` dans phpMyAdmin. Ces scripts sont additifs : ils ne suppriment aucune donnée historique. Le dernier ajoute `deleted_at` aux cadeaux et points de vente ainsi que le verrou transactionnel de réinitialisation. Ne relancez pas une migration déjà appliquée et n’importez jamais `database/schema.sql` sur une base existante.
 4. Ouvrez **Configuration des gains**. Choisissez exactement un cadeau par défaut, puis activez autant de cadeaux spéciaux que nécessaire avec leurs fractions « X gagnants sur Y participations ». Chaque participation attribue un seul cadeau; un cadeau spécial remplace le cadeau par défaut. Vérifiez le total et la taille du lot exact avant d’enregistrer.
 5. Dans **Paramètres**, choisissez le mode global. Une configuration dont le PPCM dépasse la limite reste utilisable en mode aléatoire mais ne peut pas activer la répartition garantie.
 6. Ouvrez **Stock journalier** et renseignez chaque cadeau actif séparément pour chaque point de vente et chaque date. L’ancien stock global n’est jamais copié silencieusement vers les magasins.
 7. Vérifiez les dix liens dans **Points de vente**, testez `/api/locations`, la résolution d’un lien, puis effectuez un spin de staging. Réactivez ensuite la campagne.
+
+### Réinitialisation et suppression sûre
+
+Dans **Paramètres → Zone dangereuse**, seul un `super_admin` peut effacer les données opérationnelles. L’action exige son mot de passe actuel, le texte exact `EFFACER TOUT`, un jeton CSRF et une requête POST. Elle supprime transactionnellement `spin_awards`, `fixed_batch_positions`, `fixed_batches`, `winners`, `spins`, `participations`, `participants` et `gift_daily_stock`. Elle conserve les administrateurs, journaux d’audit, appareils, cadeaux et images, points de vente et codes, règles de probabilité et paramètres globaux. Après l’opération, configurez de nouveau le stock de chaque cadeau pour chaque point de vente avant d’accepter de nouveaux tours; aucun stock physique n’est recréé automatiquement.
+
+Un cadeau ou point de vente doit d’abord être désactivé. Sans dépendance historique il est supprimé définitivement (ainsi que sa configuration devenue orpheline). Avec un historique il reçoit `deleted_at` et disparaît des sélecteurs et API futurs, tandis que son nom et son image/code restent disponibles aux jointures des rapports et CSV historiques. Un cadeau encore requis par une position non consommée d’un lot actif ne peut pas être supprimé. Une image de cadeau gérée par l’application n’est retirée du disque qu’après validation de la transaction et uniquement si aucun autre cadeau ne la référence.
+
+Avant tout déploiement Hostinger et avant toute réinitialisation réelle, exportez une sauvegarde complète dans hPanel/phpMyAdmin. Le déploiement et les migrations ne déclenchent jamais automatiquement la réinitialisation.
 
 Les liens ont toujours la forme `web_frontend_base_url + ?site= + rawurlencode(web_link_code)`, par exemple `https://zackmesh.com/rouedelafortune_app_web/?site=CODE`. Modifier l’URL de base ne modifie ni le magasin ni son code.
 
@@ -86,6 +94,7 @@ Run syntax and unit smoke checks locally:
 ```bash
 find src public scripts tests -name '*.php' -print0 | xargs -0 -n1 php -l
 php tests/run.php
+php tests/campaign-maintenance-integration.php
 ```
 
-For final staging acceptance, follow `tests/ACCEPTANCE.md`, including two concurrent `/api/spin` requests against a real InnoDB database.
+Le test d’intégration crée puis supprime une base jetable nommée `rafiaa_codex_maintenance_<pid>`; il nécessite que MariaDB soit démarré et que l’utilisateur configuré dispose de `CREATE DATABASE`. Il ne cible jamais automatiquement la base de campagne configurée. For final staging acceptance, follow `tests/ACCEPTANCE.md`, including two concurrent `/api/spin` requests against a real InnoDB database.

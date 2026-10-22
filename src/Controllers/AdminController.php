@@ -10,9 +10,11 @@ use App\Helpers\Paginator;
 use App\Middleware\AdminMiddleware;
 use App\Repositories\WinnerRepository;
 use App\Services\AuditService;
+use App\Services\CampaignResetService;
 use App\Services\CsvService;
 use App\Services\LocationService;
 use App\Services\PrizeDistributionService;
+use App\Services\SafeDeletionService;
 use App\Services\SettingService;
 use App\Services\UploadService;
 use App\Validation\Validator;
@@ -72,9 +74,9 @@ final class AdminController
             (SELECT COUNT(*) FROM winners WHERE DATE(won_at)=CURRENT_DATE AND status<>'cancelled') winners_today,
             (SELECT COUNT(*) FROM spins WHERE DATE(created_at)=CURRENT_DATE AND result='no_prize') no_prize_today,
             (SELECT COALESCE(SUM(sa.quantity),0) FROM spin_awards sa JOIN winners aw ON aw.spin_id=sa.spin_id WHERE aw.status<>'cancelled') distributed,
-            (SELECT COALESCE(SUM(remaining_stock),0) FROM gift_daily_stock WHERE stock_date=CURRENT_DATE) remaining,
+            (SELECT COALESCE(SUM(ds.remaining_stock),0) FROM gift_daily_stock ds JOIN gifts dg ON dg.id=ds.gift_id LEFT JOIN locations dl ON dl.id=ds.location_id WHERE ds.stock_date=CURRENT_DATE AND dg.deleted_at IS NULL AND (ds.location_id IS NULL OR dl.deleted_at IS NULL)) remaining,
             (SELECT COUNT(*) FROM winners WHERE status='collected') collected")->fetch();
-        $stock = $this->pdo->query("SELECT g.name,SUM(s.initial_stock) initial_stock,SUM(s.remaining_stock) remaining_stock FROM gift_daily_stock s JOIN gifts g ON g.id=s.gift_id WHERE s.stock_date=CURRENT_DATE GROUP BY g.id,g.name,g.display_order ORDER BY g.display_order")->fetchAll();
+        $stock = $this->pdo->query("SELECT g.name,SUM(s.initial_stock) initial_stock,SUM(s.remaining_stock) remaining_stock FROM gift_daily_stock s JOIN gifts g ON g.id=s.gift_id LEFT JOIN locations l ON l.id=s.location_id WHERE s.stock_date=CURRENT_DATE AND g.deleted_at IS NULL AND (s.location_id IS NULL OR l.deleted_at IS NULL) GROUP BY g.id,g.name,g.display_order ORDER BY g.display_order")->fetchAll();
         $recentWinners = $this->pdo->query("SELECT w.reference_code,w.status,w.won_at,p.full_name,COALESCE(a.awards,g.name) gift_name FROM winners w JOIN participants p ON p.id=w.participant_id JOIN gifts g ON g.id=w.gift_id LEFT JOIN (SELECT sa.spin_id,GROUP_CONCAT(CONCAT(ga.name,' ×',sa.quantity) ORDER BY sa.id SEPARATOR ' + ') awards FROM spin_awards sa JOIN gifts ga ON ga.id=sa.gift_id GROUP BY sa.spin_id)a ON a.spin_id=w.spin_id ORDER BY w.won_at DESC LIMIT 8")->fetchAll();
         $recentSpins = $this->pdo->query("SELECT s.id,s.result,s.created_at,p.full_name,g.name gift_name FROM spins s JOIN participants p ON p.id=s.participant_id LEFT JOIN gifts g ON g.id=s.gift_id ORDER BY s.created_at DESC LIMIT 8")->fetchAll();
         $topGifts = $this->pdo->query("SELECT g.name,SUM(sa.quantity) total FROM spin_awards sa JOIN gifts g ON g.id=sa.gift_id JOIN winners w ON w.spin_id=sa.spin_id WHERE w.status<>'cancelled' GROUP BY g.id,g.name ORDER BY total DESC LIMIT 5")->fetchAll();
@@ -87,21 +89,45 @@ final class AdminController
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $this->csrf();
             $id = (int) ($_POST['id'] ?? 0);
-            $this->pdo->prepare('UPDATE gifts SET active = NOT active, updated_at = NOW() WHERE id = ?')->execute([$id]);
-            $this->audit->log('gift_toggled', 'gift', $id);
-            flash('success', 'Statut du cadeau mis à jour.');
+            $action = (string) ($_POST['action'] ?? 'toggle');
+            if ($action === 'delete') {
+                AdminMiddleware::requireSuperAdmin();
+                try {
+                    $result = (new SafeDeletionService($this->pdo, $this->audit))->removeGift($id);
+                    if ($result['mode'] === 'delete' && !empty($result['image_path'])) {
+                        $shared = $this->pdo->prepare('SELECT COUNT(*) FROM gifts WHERE image_path=?');
+                        $shared->execute([$result['image_path']]);
+                        if ((int) $shared->fetchColumn() === 0) {
+                            (new UploadService())->deleteManagedImage((string) $result['image_path'], 'gifts');
+                        }
+                    }
+                    flash('success', $result['message']);
+                } catch (Throwable $e) {
+                    flash('error', $e instanceof \RuntimeException ? $e->getMessage() : 'Impossible de supprimer ce cadeau.');
+                }
+            } else {
+                $stmt = $this->pdo->prepare('UPDATE gifts SET active = NOT active, updated_at = NOW() WHERE id = ? AND deleted_at IS NULL');
+                $stmt->execute([$id]);
+                $this->audit->log('gift_toggled', 'gift', $id);
+                flash('success', 'Statut du cadeau mis à jour.');
+            }
             redirect('/admin/gifts');
         }
-        $gifts = $this->pdo->query("SELECT g.*,COALESCE(st.initial_stock,0) initial_stock,COALESCE(st.remaining_stock,0) remaining_stock,COALESCE(r.campaign_role,'disabled') campaign_role,COALESCE(r.numerator,0) numerator,COALESCE(r.denominator,1) denominator,COALESCE(r.active,0) probability_active FROM gifts g LEFT JOIN (SELECT gift_id,SUM(initial_stock) initial_stock,SUM(remaining_stock) remaining_stock FROM gift_daily_stock WHERE stock_date=CURRENT_DATE GROUP BY gift_id)st ON st.gift_id=g.id LEFT JOIN gift_probability_rules r ON r.gift_id=g.id AND r.location_id IS NULL ORDER BY g.display_order,g.id")->fetchAll();
+        $gifts = $this->pdo->query("SELECT g.*,COALESCE(st.initial_stock,0) initial_stock,COALESCE(st.remaining_stock,0) remaining_stock,COALESCE(r.campaign_role,'disabled') campaign_role,COALESCE(r.numerator,0) numerator,COALESCE(r.denominator,1) denominator,COALESCE(r.active,0) probability_active FROM gifts g LEFT JOIN (SELECT gift_id,SUM(initial_stock) initial_stock,SUM(remaining_stock) remaining_stock FROM gift_daily_stock WHERE stock_date=CURRENT_DATE GROUP BY gift_id)st ON st.gift_id=g.id LEFT JOIN gift_probability_rules r ON r.gift_id=g.id AND r.location_id IS NULL WHERE g.deleted_at IS NULL ORDER BY g.display_order,g.id")->fetchAll();
+        $deletion = new SafeDeletionService($this->pdo, $this->audit);
+        foreach ($gifts as &$gift) {
+            if (!(bool) $gift['active']) $gift['deletion'] = $deletion->giftDisposition((int) $gift['id']);
+        }
+        unset($gift);
         View::render('admin/gifts', compact('gifts') + ['title' => 'Cadeaux']);
     }
 
     public function probabilities(): void
     {
         AdminMiddleware::requireManager();$settings=new SettingService($this->pdo);$service=new \App\Services\GiftProbabilityService($this->pdo,$settings);$locationId=isset($_GET['location_id'])?(int)$_GET['location_id']:(isset($_POST['location_id'])?(int)$_POST['location_id']:null);if($locationId===0)$locationId=null;
-        if($locationId!==null){$check=$this->pdo->prepare('SELECT 1 FROM locations WHERE id=?');$check->execute([$locationId]);if(!$check->fetchColumn()){http_response_code(404);exit('Point de vente introuvable.');}}
+        if($locationId!==null){$check=$this->pdo->prepare('SELECT 1 FROM locations WHERE id=? AND deleted_at IS NULL');$check->execute([$locationId]);if(!$check->fetchColumn()){http_response_code(404);exit('Point de vente introuvable.');}}
         if($_SERVER['REQUEST_METHOD']==='POST'){$this->csrf();$inherit=$locationId!==null&&isset($_POST['inherit']);$this->pdo->beginTransaction();try{$analysis=$service->save($locationId,(array)($_POST['rules']??[]),$inherit);$mode=(string)$settings->get('campaign_prize_mode',PrizeDistributionService::RANDOM);if($locationId!==null){$stmt=$this->pdo->prepare('SELECT distribution_mode_override FROM locations WHERE id=?');$stmt->execute([$locationId]);$mode=$stmt->fetchColumn()?:$mode;}elseif($mode!==PrizeDistributionService::FIXED){$fixedOverrides=(int)$this->pdo->query("SELECT COUNT(*) FROM locations WHERE probability_rules_override=0 AND distribution_mode_override='fixed_quota'")->fetchColumn();if($fixedOverrides>0)$mode=PrizeDistributionService::FIXED;}if($mode===PrizeDistributionService::FIXED&&!$analysis['fixed_batch_allowed'])throw new \RuntimeException('Cette configuration dépasse la taille maximale du lot exact. Utilisez le mode aléatoire ou modifiez les dénominateurs.');$this->audit->log('gift_probabilities_updated','probability_configuration',$locationId,['scope'=>$locationId?'location':'global','inherit'=>$inherit,'version'=>$analysis['version']??null]);$this->pdo->commit();flash('success',$inherit?'Le point de vente utilise désormais la configuration globale.':'Configuration des gains enregistrée. Les lots déjà commencés restent inchangés.');}catch(Throwable $e){if($this->pdo->inTransaction())$this->pdo->rollBack();flash('error',$e instanceof \RuntimeException?$e->getMessage():'Impossible d’enregistrer la configuration.');}redirect('/admin/probabilities'.($locationId?'?location_id='.$locationId:''));}
-        $locations=$this->pdo->query('SELECT id,name FROM locations ORDER BY name')->fetchAll();$usesOverride=$locationId!==null?$service->locationUsesOverride($locationId):true;$activeMode=(string)$settings->get('campaign_prize_mode',PrizeDistributionService::RANDOM);if($locationId!==null){$modeStmt=$this->pdo->prepare('SELECT distribution_mode_override FROM locations WHERE id=?');$modeStmt->execute([$locationId]);$activeMode=$modeStmt->fetchColumn()?:$activeMode;}$rules=$service->editableRules($locationId!==null&&$usesOverride?$locationId:null);$stockSql='SELECT gift_id,SUM(remaining_stock) remaining FROM gift_daily_stock WHERE stock_date=CURRENT_DATE'.($locationId!==null?' AND location_id=?':' AND location_id IS NOT NULL').' GROUP BY gift_id';$stockStmt=$this->pdo->prepare($stockSql);$stockStmt->execute($locationId!==null?[$locationId]:[]);$stocks=[];foreach($stockStmt->fetchAll()as$stock)$stocks[(int)$stock['gift_id']]=(int)$stock['remaining'];foreach($rules as&$rule)$rule['stock_remaining']=$stocks[(int)$rule['gift_id']]??0;unset($rule);$analysis=null;try{$analysis=\App\Services\GiftProbabilityService::analyse(array_map(static fn(array$r):array=>['gift_id'=>$r['gift_id'],'campaign_role'=>$r['campaign_role'],'numerator'=>$r['numerator'],'denominator'=>$r['denominator'],'active'=>$r['active']],$rules),(int)$settings->get('fixed_max_batch_size',10000));}catch(\RuntimeException){}View::render('admin/probabilities',compact('locations','locationId','usesOverride','activeMode','rules','analysis')+['title'=>'Configuration des gains']);
+        $locations=$this->pdo->query('SELECT id,name FROM locations WHERE deleted_at IS NULL ORDER BY name')->fetchAll();$usesOverride=$locationId!==null?$service->locationUsesOverride($locationId):true;$activeMode=(string)$settings->get('campaign_prize_mode',PrizeDistributionService::RANDOM);if($locationId!==null){$modeStmt=$this->pdo->prepare('SELECT distribution_mode_override FROM locations WHERE id=?');$modeStmt->execute([$locationId]);$activeMode=$modeStmt->fetchColumn()?:$activeMode;}$rules=$service->editableRules($locationId!==null&&$usesOverride?$locationId:null);$stockSql='SELECT gift_id,SUM(remaining_stock) remaining FROM gift_daily_stock WHERE stock_date=CURRENT_DATE'.($locationId!==null?' AND location_id=?':' AND location_id IS NOT NULL').' GROUP BY gift_id';$stockStmt=$this->pdo->prepare($stockSql);$stockStmt->execute($locationId!==null?[$locationId]:[]);$stocks=[];foreach($stockStmt->fetchAll()as$stock)$stocks[(int)$stock['gift_id']]=(int)$stock['remaining'];foreach($rules as&$rule)$rule['stock_remaining']=$stocks[(int)$rule['gift_id']]??0;unset($rule);$analysis=null;try{$analysis=\App\Services\GiftProbabilityService::analyse(array_map(static fn(array$r):array=>['gift_id'=>$r['gift_id'],'campaign_role'=>$r['campaign_role'],'numerator'=>$r['numerator'],'denominator'=>$r['denominator'],'active'=>$r['active']],$rules),(int)$settings->get('fixed_max_batch_size',10000));}catch(\RuntimeException){}View::render('admin/probabilities',compact('locations','locationId','usesOverride','activeMode','rules','analysis')+['title'=>'Configuration des gains']);
     }
 
     public function giftForm(): void
@@ -110,7 +136,7 @@ final class AdminController
         $id = (int) ($_GET['id'] ?? $_POST['id'] ?? 0);
         $gift = null;
         if ($id) {
-            $stmt = $this->pdo->prepare('SELECT * FROM gifts WHERE id=?'); $stmt->execute([$id]); $gift = $stmt->fetch();
+            $stmt = $this->pdo->prepare('SELECT * FROM gifts WHERE id=? AND deleted_at IS NULL'); $stmt->execute([$id]); $gift = $stmt->fetch();
             if (!$gift) { http_response_code(404); exit('Cadeau introuvable.'); }
         }
         $errors = [];
@@ -178,7 +204,7 @@ final class AdminController
         AdminMiddleware::requireManager();
         $date = $_GET['date'] ?? $_POST['date'] ?? date('Y-m-d');
         if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) $date = date('Y-m-d');
-        $locations = $this->pdo->query('SELECT id,name FROM locations ORDER BY active DESC,name')->fetchAll();
+        $locations = $this->pdo->query('SELECT id,name FROM locations WHERE deleted_at IS NULL ORDER BY active DESC,name')->fetchAll();
         $locationId = (int) ($_GET['location_id'] ?? $_POST['location_id'] ?? ($locations[0]['id'] ?? 0));
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $this->csrf(); $this->pdo->beginTransaction();
@@ -201,7 +227,7 @@ final class AdminController
                 flash('success','Stock mis à jour en conservant les quantités déjà distribuées.'); redirect('/admin/stock?date='.$date.'&location_id='.$locationId);
             } catch (Throwable $e) { if($this->pdo->inTransaction())$this->pdo->rollBack(); flash('error',$e instanceof \RuntimeException?$e->getMessage():'Impossible de mettre à jour le stock.'); }
         }
-        $stmt=$this->pdo->prepare('SELECT g.id,g.name,COALESCE(s.initial_stock,0) initial_stock,COALESCE(s.remaining_stock,0) remaining_stock FROM gifts g LEFT JOIN gift_daily_stock s ON s.gift_id=g.id AND s.location_id=? AND s.stock_date=? WHERE g.is_no_prize=0 ORDER BY g.display_order,g.id');$stmt->execute([$locationId,$date]);$stocks=$stmt->fetchAll();
+        $stmt=$this->pdo->prepare('SELECT g.id,g.name,COALESCE(s.initial_stock,0) initial_stock,COALESCE(s.remaining_stock,0) remaining_stock FROM gifts g LEFT JOIN gift_daily_stock s ON s.gift_id=g.id AND s.location_id=? AND s.stock_date=? WHERE g.is_no_prize=0 AND g.deleted_at IS NULL ORDER BY g.display_order,g.id');$stmt->execute([$locationId,$date]);$stocks=$stmt->fetchAll();
         View::render('admin/stock',compact('date','stocks','locations','locationId')+['title'=>'Stock journalier']);
     }
 
@@ -211,6 +237,16 @@ final class AdminController
         $settings = new SettingService($this->pdo); $service = new LocationService($this->pdo, $settings);
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $this->csrf(); $action=(string)($_POST['action']??'save'); $id=(int)($_POST['id']??0);
+            if ($action === 'delete') {
+                AdminMiddleware::requireSuperAdmin();
+                try {
+                    $result=(new SafeDeletionService($this->pdo,$this->audit))->removeLocation($id);
+                    flash('success',$result['message']);
+                } catch (Throwable $e) {
+                    flash('error',$e instanceof \RuntimeException?$e->getMessage():'Impossible de supprimer ce point de vente.');
+                }
+                redirect('/admin/locations');
+            }
             try {
                 $this->pdo->beginTransaction();
                 if ($action === 'regenerate') {
@@ -218,12 +254,12 @@ final class AdminController
                     if(!$stmt->rowCount())throw new \RuntimeException('Point de vente introuvable.');
                     $this->audit->log('location_link_regenerated','location',$id);flash('success','Le lien a été régénéré. L’ancien lien est désormais invalide.');
                 } elseif ($action === 'toggle') {
-                    $this->pdo->prepare('UPDATE locations SET active=NOT active,updated_at=NOW() WHERE id=?')->execute([$id]);$this->audit->log('location_toggled','location',$id);flash('success','Statut du point de vente mis à jour.');
+                    $this->pdo->prepare('UPDATE locations SET active=NOT active,updated_at=NOW() WHERE id=? AND deleted_at IS NULL')->execute([$id]);$this->audit->log('location_toggled','location',$id);flash('success','Statut du point de vente mis à jour.');
                 } else {
                     $name=trim((string)($_POST['name']??'')); if($name==='' || (function_exists('mb_strlen')?mb_strlen($name):strlen($name))>160)throw new \RuntimeException('Le nom est requis (160 caractères maximum).');
                     $override=in_array($_POST['distribution_mode_override']??'', [PrizeDistributionService::RANDOM,PrizeDistributionService::FIXED],true)?$_POST['distribution_mode_override']:null;
                     if($override===PrizeDistributionService::FIXED){$probabilityService=new \App\Services\GiftProbabilityService($this->pdo,$settings);$analysis=\App\Services\GiftProbabilityService::analyse($probabilityService->effectiveRules($id?:null),(int)$settings->get('fixed_max_batch_size',10000));if(!$analysis['fixed_batch_allowed'])throw new \RuntimeException('Ces probabilités produisent un lot exact trop grand pour activer ce mode.');}
-                    if($id){$this->pdo->prepare('UPDATE locations SET name=?,active=?,distribution_mode_override=?,updated_at=NOW() WHERE id=?')->execute([$name,isset($_POST['active'])?1:0,$override,$id]);$event='location_updated';}
+                    if($id){$this->pdo->prepare('UPDATE locations SET name=?,active=?,distribution_mode_override=?,updated_at=NOW() WHERE id=? AND deleted_at IS NULL')->execute([$name,isset($_POST['active'])?1:0,$override,$id]);$event='location_updated';}
                     else{$slug=LocationService::slugify($name);$base=$slug;$n=2;while($this->slugExists($slug))$slug=$base.'-'.$n++;$this->pdo->prepare('INSERT INTO locations (name,slug,web_link_code,active,distribution_mode_override,created_at,updated_at) VALUES (?,?,?,?,?,NOW(),NOW())')->execute([$name,$slug,$service->createCode(),isset($_POST['active'])?1:0,$override]);$id=(int)$this->pdo->lastInsertId();$event='location_created';}
                     $this->audit->log($event,'location',$id,['mode_override'=>$override]);flash('success','Point de vente enregistré.');
                 }
@@ -231,15 +267,15 @@ final class AdminController
             } catch (Throwable $e) { if($this->pdo->inTransaction())$this->pdo->rollBack();flash('error',$e instanceof \RuntimeException?$e->getMessage():'Impossible de mettre à jour le point de vente.'); }
             redirect('/admin/locations');
         }
-        $rows=$this->pdo->query("SELECT l.*,COALESCE(st.remaining,0) remaining,COALESCE(x.spins_today,0) spins_today,COALESCE(x.spins_total,0) spins_total,fb.batch_number,fb.batch_length,fb.used_positions FROM locations l LEFT JOIN (SELECT location_id,SUM(remaining_stock) remaining FROM gift_daily_stock WHERE stock_date=CURRENT_DATE GROUP BY location_id) st ON st.location_id=l.id LEFT JOIN (SELECT location_id,SUM(DATE(created_at)=CURRENT_DATE) spins_today,COUNT(*) spins_total FROM spins WHERE location_id IS NOT NULL GROUP BY location_id)x ON x.location_id=l.id LEFT JOIN (SELECT b.location_id,b.batch_number,b.batch_length,SUM(p.consumed_at IS NOT NULL) used_positions FROM fixed_batches b JOIN fixed_batch_positions p ON p.batch_id=b.id WHERE b.status='active' GROUP BY b.id,b.location_id,b.batch_number,b.batch_length)fb ON fb.location_id=l.id ORDER BY l.name")->fetchAll();
-        foreach($rows as &$row)$row['public_url']=$service->publicUrl($row['web_link_code']);unset($row);
+        $rows=$this->pdo->query("SELECT l.*,COALESCE(st.remaining,0) remaining,COALESCE(x.spins_today,0) spins_today,COALESCE(x.spins_total,0) spins_total,fb.batch_number,fb.batch_length,fb.used_positions FROM locations l LEFT JOIN (SELECT location_id,SUM(remaining_stock) remaining FROM gift_daily_stock WHERE stock_date=CURRENT_DATE GROUP BY location_id) st ON st.location_id=l.id LEFT JOIN (SELECT location_id,SUM(DATE(created_at)=CURRENT_DATE) spins_today,COUNT(*) spins_total FROM spins WHERE location_id IS NOT NULL GROUP BY location_id)x ON x.location_id=l.id LEFT JOIN (SELECT b.location_id,b.batch_number,b.batch_length,SUM(p.consumed_at IS NOT NULL) used_positions FROM fixed_batches b JOIN fixed_batch_positions p ON p.batch_id=b.id WHERE b.status='active' GROUP BY b.id,b.location_id,b.batch_number,b.batch_length)fb ON fb.location_id=l.id WHERE l.deleted_at IS NULL ORDER BY l.name")->fetchAll();
+        $deletion=new SafeDeletionService($this->pdo,$this->audit);foreach($rows as&$row){$row['public_url']=$service->publicUrl($row['web_link_code']);if(!(bool)$row['active'])$row['deletion']=$deletion->locationDisposition((int)$row['id']);}unset($row);
         View::render('admin/locations',compact('rows')+['title'=>'Points de vente']);
     }
 
     public function location(): void
     {
         AdminMiddleware::requireManager();$id=(int)($_GET['id']??0);$settings=new SettingService($this->pdo);$service=new LocationService($this->pdo,$settings);
-        $stmt=$this->pdo->prepare("SELECT l.*,COALESCE(SUM(s.remaining_stock),0) remaining FROM locations l LEFT JOIN gift_daily_stock s ON s.location_id=l.id AND s.stock_date=CURRENT_DATE WHERE l.id=? GROUP BY l.id");$stmt->execute([$id]);$location=$stmt->fetch();if(!$location){http_response_code(404);exit('Point de vente introuvable.');}
+        $stmt=$this->pdo->prepare("SELECT l.*,COALESCE(SUM(s.remaining_stock),0) remaining FROM locations l LEFT JOIN gift_daily_stock s ON s.location_id=l.id AND s.stock_date=CURRENT_DATE WHERE l.id=? AND l.deleted_at IS NULL GROUP BY l.id");$stmt->execute([$id]);$location=$stmt->fetch();if(!$location){http_response_code(404);exit('Point de vente introuvable.');}
         $stats=$this->pdo->prepare("SELECT COUNT(*) spins,SUM(DATE(created_at)=CURRENT_DATE) spins_today FROM spins WHERE location_id=?");$stats->execute([$id]);$stats=$stats->fetch();
         $batch=$this->pdo->prepare("SELECT b.batch_number,b.batch_length,SUM(p.consumed_at IS NOT NULL) used_positions FROM fixed_batches b JOIN fixed_batch_positions p ON p.batch_id=b.id WHERE b.location_id=? AND b.status='active' GROUP BY b.id,b.batch_number,b.batch_length LIMIT 1");$batch->execute([$id]);$batch=$batch->fetch();
         $publicUrl=$service->publicUrl($location['web_link_code']);View::render('admin/location',compact('location','stats','batch','publicUrl')+['title'=>$location['name']]);
@@ -247,7 +283,7 @@ final class AdminController
 
     public function exportLocations(): never
     {
-        AdminMiddleware::requireManager();$service=new LocationService($this->pdo,new SettingService($this->pdo));$rows=$this->pdo->query('SELECT name,slug,active,web_link_code FROM locations ORDER BY name')->fetchAll();
+        AdminMiddleware::requireManager();$service=new LocationService($this->pdo,new SettingService($this->pdo));$rows=$this->pdo->query('SELECT name,slug,active,web_link_code FROM locations WHERE deleted_at IS NULL ORDER BY name')->fetchAll();
         header('Content-Type: text/csv; charset=UTF-8');header('Content-Disposition: attachment; filename="points-de-vente-'.date('Y-m-d-His').'.csv"');header('Cache-Control: no-store');$out=fopen('php://output','wb');fwrite($out,"\xEF\xBB\xBF");fputcsv($out,['Point de vente','Slug','Statut','URL publique'],';');foreach($rows as$row)fputcsv($out,array_map([CsvService::class,'spreadsheetSafe'],[$row['name'],$row['slug'],$row['active']?'Actif':'Inactif',$service->publicUrl($row['web_link_code'])]),';');fclose($out);exit;
     }
 
@@ -344,7 +380,7 @@ final class AdminController
             COALESCE((SELECT COUNT(*) FROM winners WHERE status <> 'cancelled'), 0) AS winners,
             COALESCE((SELECT COUNT(*) FROM spins WHERE result = 'no_prize'), 0) AS no_prize,
             COALESCE((SELECT COUNT(*) FROM winners WHERE status = 'collected'), 0) AS collected,
-            COALESCE((SELECT SUM(remaining_stock) FROM gift_daily_stock WHERE stock_date = CURRENT_DATE), 0) AS remaining")->fetch() ?: [];
+            COALESCE((SELECT SUM(ds.remaining_stock) FROM gift_daily_stock ds JOIN gifts dg ON dg.id=ds.gift_id LEFT JOIN locations dl ON dl.id=ds.location_id WHERE ds.stock_date=CURRENT_DATE AND dg.deleted_at IS NULL AND (ds.location_id IS NULL OR dl.deleted_at IS NULL)), 0) AS remaining")->fetch() ?: [];
         $totals = array_merge(['participants' => 0, 'spins' => 0, 'winners' => 0, 'no_prize' => 0, 'collected' => 0, 'remaining' => 0], $totals);
         $byDay = $this->pdo->query("SELECT DATE(created_at) AS day,
             COUNT(*) AS spins,
@@ -395,7 +431,7 @@ final class AdminController
                 $fixedMax=filter_var($_POST['fixed_max_batch_size']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1,'max_range'=>100000]]);if($fixedMax===false)throw new \RuntimeException('La taille maximale d’un lot doit être comprise entre 1 et 100 000.');
                 if ($mode === PrizeDistributionService::FIXED) {
                     $probabilities=new \App\Services\GiftProbabilityService($this->pdo,$service);$global=\App\Services\GiftProbabilityService::analyse($probabilities->effectiveRules(),(int)$fixedMax);if(!$global['fixed_batch_allowed'])throw new \RuntimeException('La configuration globale dépasse la taille maximale du lot exact. Modifiez les ratios avant d’activer la répartition garantie.');
-                    $customLocations=$this->pdo->query("SELECT id FROM locations WHERE probability_rules_override=1 AND (distribution_mode_override IS NULL OR distribution_mode_override='fixed_quota')")->fetchAll();foreach($customLocations as$custom){$analysis=\App\Services\GiftProbabilityService::analyse($probabilities->effectiveRules((int)$custom['id']),(int)$fixedMax);if(!$analysis['fixed_batch_allowed'])throw new \RuntimeException('Une configuration spécifique de point de vente dépasse la taille maximale du lot exact.');}
+                    $customLocations=$this->pdo->query("SELECT id FROM locations WHERE deleted_at IS NULL AND probability_rules_override=1 AND (distribution_mode_override IS NULL OR distribution_mode_override='fixed_quota')")->fetchAll();foreach($customLocations as$custom){$analysis=\App\Services\GiftProbabilityService::analyse($probabilities->effectiveRules((int)$custom['id']),(int)$fixedMax);if(!$analysis['fixed_batch_allowed'])throw new \RuntimeException('Une configuration spécifique de point de vente dépasse la taille maximale du lot exact.');}
                 }
                 $oldMode = (string) $service->get('campaign_prize_mode', '');
                 $values = [
@@ -425,7 +461,43 @@ final class AdminController
         }
         $settings=$service->all();
         $probabilityAnalysis=null;try{$probabilityAnalysis=\App\Services\GiftProbabilityService::analyse((new \App\Services\GiftProbabilityService($this->pdo,$service))->effectiveRules(),(int)$service->get('fixed_max_batch_size',10000));}catch(\RuntimeException){}
-        View::render('admin/settings',compact('settings','probabilityAnalysis')+['title'=>'Paramètres']);
+        $resetCounts=Session::isSuperAdmin()?(new CampaignResetService($this->pdo,$this->audit))->preview():null;
+        View::render('admin/settings',compact('settings','probabilityAnalysis','resetCounts')+['title'=>'Paramètres']);
+    }
+
+    public function campaignReset(): void
+    {
+        AdminMiddleware::requireSuperAdmin();
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+            http_response_code(405);
+            header('Allow: POST');
+            exit('Méthode non autorisée.');
+        }
+        $this->csrf();
+        if (!hash_equals('EFFACER TOUT', (string) ($_POST['confirmation'] ?? ''))) {
+            flash('error', 'Saisissez exactement EFFACER TOUT pour confirmer.');
+            redirect('/admin/settings');
+        }
+        $adminId=(int)(Session::user()['id']??0);
+        $stmt=$this->pdo->prepare("SELECT password_hash FROM admins WHERE id=? AND active=1 AND role='super_admin' LIMIT 1");
+        $stmt->execute([$adminId]);
+        $hash=$stmt->fetchColumn();
+        if (!$hash || !password_verify((string)($_POST['password']??''),(string)$hash)) {
+            usleep(350000);
+            flash('error', 'Mot de passe administrateur incorrect.');
+            redirect('/admin/settings');
+        }
+        $resetService=new CampaignResetService($this->pdo,$this->audit);
+        $targetCounts=$resetService->preview();
+        try {
+            $resetService->reset();
+            flash('success','Données de campagne réinitialisées avec succès.');
+        } catch (Throwable $e) {
+            Logger::error('Campaign reset failed',$e,['admin_id'=>$adminId]);
+            try {$this->audit->log('campaign_data_reset','campaign',null,['status'=>'failure','deleted_counts'=>array_fill_keys(array_keys($targetCounts),0),'target_counts'=>$targetCounts]);} catch (Throwable) {}
+            flash('error','La réinitialisation a échoué. Aucune donnée n’a été supprimée.');
+        }
+        redirect('/admin/settings');
     }
 
     private function slugExists(string $slug): bool

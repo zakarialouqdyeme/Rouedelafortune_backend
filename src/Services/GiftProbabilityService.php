@@ -21,8 +21,8 @@ final class GiftProbabilityService
         }
         $scope = $useLocation ? $locationId : null;
         $stmt = $scope === null
-            ? $this->pdo->prepare('SELECT r.id rule_id,r.location_id,r.gift_id,r.campaign_role,r.numerator,r.denominator,r.active,g.id,g.name,g.image_path,g.display_order FROM gift_probability_rules r JOIN gifts g ON g.id=r.gift_id WHERE r.location_id IS NULL ORDER BY g.display_order,g.id')
-            : $this->pdo->prepare('SELECT r.id rule_id,r.location_id,r.gift_id,r.campaign_role,r.numerator,r.denominator,r.active,g.id,g.name,g.image_path,g.display_order FROM gift_probability_rules r JOIN gifts g ON g.id=r.gift_id WHERE r.location_id=? ORDER BY g.display_order,g.id');
+            ? $this->pdo->prepare('SELECT r.id rule_id,r.location_id,r.gift_id,r.campaign_role,r.numerator,r.denominator,r.active,g.id,g.name,g.image_path,g.display_order FROM gift_probability_rules r JOIN gifts g ON g.id=r.gift_id WHERE r.location_id IS NULL AND g.deleted_at IS NULL ORDER BY g.display_order,g.id')
+            : $this->pdo->prepare('SELECT r.id rule_id,r.location_id,r.gift_id,r.campaign_role,r.numerator,r.denominator,r.active,g.id,g.name,g.image_path,g.display_order FROM gift_probability_rules r JOIN gifts g ON g.id=r.gift_id WHERE r.location_id=? AND g.deleted_at IS NULL ORDER BY g.display_order,g.id');
         $stmt->execute($scope === null ? [] : [$scope]);
         return $stmt->fetchAll();
     }
@@ -34,7 +34,7 @@ final class GiftProbabilityService
                        COALESCE(r.denominator,1) denominator,COALESCE(r.active,0) active
                 FROM gifts g LEFT JOIN gift_probability_rules r ON r.gift_id=g.id AND ';
         $sql .= $locationId === null ? 'r.location_id IS NULL' : 'r.location_id=?';
-        $sql .= ' ORDER BY g.display_order,g.id';
+        $sql .= ' WHERE g.deleted_at IS NULL ORDER BY g.display_order,g.id';
         $stmt=$this->pdo->prepare($sql);$stmt->execute($locationId===null?[]:[$locationId]);return$stmt->fetchAll();
     }
 
@@ -50,7 +50,7 @@ final class GiftProbabilityService
             $this->pdo->prepare('UPDATE locations SET probability_rules_override=0,updated_at=NOW() WHERE id=?')->execute([$locationId]);
             $analysis=self::analyse($this->effectiveRules(null),(int)$this->settings->get('fixed_max_batch_size',self::DEFAULT_MAX_BATCH));$version=(int)$this->settings->get('gift_probability_config_version',0)+1;$this->settings->save(['gift_probability_config_version'=>(string)$version]);return$analysis+['version'=>$version];
         }
-        $gifts=$this->pdo->query('SELECT id,is_no_prize,active FROM gifts ORDER BY id')->fetchAll();$rules=[];
+        $gifts=$this->pdo->query('SELECT id,is_no_prize,active FROM gifts WHERE deleted_at IS NULL ORDER BY id')->fetchAll();$rules=[];
         foreach($gifts as$gift){$id=(int)$gift['id'];$row=(array)($input[$id]??[]);$role=in_array($row['role']??'', ['guaranteed','bonus','disabled'],true)?$row['role']:'disabled';$active=isset($row['active'])&&$role!=='disabled';$numerator=0;$denominator=1;if($role==='bonus'){$numerator=filter_var($row['numerator']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>0,'max_range'=>self::MAX_VALUE]]);$denominator=filter_var($row['denominator']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1,'max_range'=>self::MAX_VALUE]]);if($numerator===false||$denominator===false||$numerator>$denominator)throw new \RuntimeException('Chaque cadeau spécial doit avoir des valeurs entières sûres, avec gagnants ≤ participations.');}if((bool)$gift['is_no_prize']&&$role!=='disabled')throw new \RuntimeException('Un résultat « sans gain » ne peut pas être utilisé dans la campagne à cadeau systématique.');if($active&&!(bool)$gift['active'])throw new \RuntimeException('Un cadeau désactivé dans le catalogue ne peut pas être actif dans la campagne.');$rules[]=['gift_id'=>$id,'campaign_role'=>$role,'numerator'=>(int)$numerator,'denominator'=>(int)$denominator,'active'=>$active?1:0];}
         $analysis=self::analyse($rules,(int)$this->settings->get('fixed_max_batch_size',self::DEFAULT_MAX_BATCH));
         $delete=$this->pdo->prepare($locationId===null?'DELETE FROM gift_probability_rules WHERE location_id IS NULL':'DELETE FROM gift_probability_rules WHERE location_id=?');$delete->execute($locationId===null?[]:[$locationId]);

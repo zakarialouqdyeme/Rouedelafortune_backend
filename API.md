@@ -24,7 +24,7 @@ Résout le code public d’un lien Web actif. La réponse ne contient aucun stoc
 {"success":true,"data":{"location":{"id":5,"name":"Marjane Fès Saïss","slug":"marjane-fes-saiss"}}}
 ```
 
-Erreurs : `INVALID_LOCATION_LINK` (422), `LOCATION_NOT_FOUND` (404), `LOCATION_INACTIVE` (403).
+Erreurs : `INVALID_LOCATION_LINK` (422), `LOCATION_NOT_FOUND` (404), `LOCATION_INACTIVE` (403). Un point de vente archivé n’est jamais listé et son code historique répond `LOCATION_NOT_FOUND`; le code reste réservé dans la base et n’est pas réattribué.
 
 ## `POST /api/check-phone`
 
@@ -93,5 +93,8 @@ Réponse gagnante :
 | 422 | `INVALID_LOCATION_LINK` | Format de code invalide |
 | 422 | `LOCATION_REQUIRED` | Point de vente requis |
 | 503 | `PRIZE_CONFIGURATION_INCOMPLETE` | Références cadeaux invalides |
+| 503 | `CAMPAIGN_MAINTENANCE` | Réinitialisation/maintenance transactionnelle en cours |
 
 Les formats `0612345678`, `+212612345678`, `00212612345678` et `212612345678` représentent la même identité. Ne relancez pas automatiquement un spin après une réponse réseau ambiguë : contrôlez le téléphone et faites vérifier le résultat par l’opérateur.
+
+Les cadeaux archivés sont exclus de `/api/wheel` et ne peuvent plus être attribués. Une réinitialisation complète supprime l’historique d’éligibilité : un téléphone utilisé avant cette action redevient éligible, mais un nouveau tour reste impossible tant que les stocks journaliers n’ont pas été reconfigurés.

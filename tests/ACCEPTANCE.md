@@ -30,3 +30,10 @@ Use a disposable staging database. Keep production mode enabled when checking er
 26. Reject an active bonus total above 100%; accept a total of exactly 100% and a zero numerator.
 27. Reject fixed activation when the simplified-denominator PPCM exceeds the configured maximum, while keeping random mode available.
 28. Change a ratio while a fixed batch is incomplete. Confirm its stored version/snapshot and remaining positions are unchanged; the next batch must use the new version.
+29. As admin/staff, confirm the campaign danger zone is hidden and direct `POST /admin/settings/reset` is rejected. Confirm `GET` returns 405 and missing/invalid CSRF returns 419.
+30. As super admin, open the reset modal and reconcile its real counts. Reject a wrong password and any phrase other than exact `EFFACER TOUT`.
+31. On a disposable database, reset the campaign. Confirm participants, participations, spins, winners, awards, fixed batches/positions and daily stock are empty while admins, devices, gifts/images, locations/codes, settings, probabilities and audit logs remain.
+32. Confirm an old phone is eligible after reset, winners CSV contains its header only, empty pages/statistics render, and new spins fail safely until stock is configured.
+33. Hold a spin transaction open while submitting reset, then reverse the order. Confirm the shared reset lock serializes both operations and never leaves partial rows or negative stock. Inject a reset failure and verify every deletion rolls back.
+34. For gifts, reject active deletion; permanently delete an inactive dependency-free gift; archive an inactive historical gift; and block a gift referenced by an unfinished active fixed batch. Confirm archived names/images remain in historical reports/CSV but disappear from wheel, probabilities and stock selectors.
+35. For locations, reject active deletion; permanently delete an inactive dependency-free location; archive an inactive historical location. Confirm its old code no longer lists/resolves/spins, remains non-reusable, and its name remains in historical reports/CSV.

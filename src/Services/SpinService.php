@@ -25,6 +25,7 @@ final class SpinService
         $phone = $this->phones->normalize($phoneOriginal);
         $this->pdo->beginTransaction();
         try {
+            CampaignLockService::acquire($this->pdo);
             $location = $this->resolveLocation($locationId, $site);
             try {
                 $selection = $this->settings->bool('prize_system_configured', false)
@@ -166,7 +167,7 @@ final class SpinService
 
     private function physicalGift(int $giftId): array
     {
-        $stmt=$this->pdo->prepare('SELECT id,id gift_id,name,image_path FROM gifts WHERE id=? AND is_no_prize=0');$stmt->execute([$giftId]);$gift=$stmt->fetch();if(!$gift)throw new SpinException('PRIZE_CONFIGURATION_INCOMPLETE','Un cadeau figé dans le lot n’existe plus.',503);return$gift;
+        $stmt=$this->pdo->prepare('SELECT id,id gift_id,name,image_path FROM gifts WHERE id=? AND is_no_prize=0 AND deleted_at IS NULL');$stmt->execute([$giftId]);$gift=$stmt->fetch();if(!$gift)throw new SpinException('PRIZE_CONFIGURATION_INCOMPLETE','Un cadeau figé dans le lot n’existe plus.',503);return$gift;
     }
 
     private function nextFixedPosition(int $locationId, array $analysis): array
@@ -185,7 +186,7 @@ final class SpinService
 
     private function selectLegacyGift(string $date): array
     {
-        $stmt=$this->pdo->prepare("SELECT g.id,g.name,g.image_path,g.probability_weight,g.is_no_prize,s.id stock_id,s.remaining_stock FROM gifts g LEFT JOIN gift_daily_stock s ON s.gift_id=g.id AND s.stock_date=? AND s.location_id IS NULL WHERE g.active=1 AND (g.is_no_prize=1 OR COALESCE(s.remaining_stock,0)>0) ORDER BY g.id FOR UPDATE");
+        $stmt=$this->pdo->prepare("SELECT g.id,g.name,g.image_path,g.probability_weight,g.is_no_prize,s.id stock_id,s.remaining_stock FROM gifts g LEFT JOIN gift_daily_stock s ON s.gift_id=g.id AND s.stock_date=? AND s.location_id IS NULL WHERE g.active=1 AND g.deleted_at IS NULL AND (g.is_no_prize=1 OR COALESCE(s.remaining_stock,0)>0) ORDER BY g.id FOR UPDATE");
         $stmt->execute([$date]); $gifts=$stmt->fetchAll(); if(!$gifts) throw new SpinException('NO_AVAILABLE_GIFTS','Aucun résultat n’est disponible pour le moment.',409);
         $total=array_sum(array_map(static fn(array $g):int=>max(0,(int)$g['probability_weight']),$gifts)); if($total<1) throw new SpinException('NO_AVAILABLE_GIFTS','Aucun résultat pondéré n’est disponible.',409);
         $pick=random_int(1,$total); $gift=null; foreach($gifts as $candidate){$pick-=max(0,(int)$candidate['probability_weight']);if($pick<=0){$gift=$candidate;break;}}
