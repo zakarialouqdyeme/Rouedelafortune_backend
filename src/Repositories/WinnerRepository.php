@@ -44,6 +44,7 @@ final class WinnerRepository
                        p.full_name, p.phone_original, p.phone_normalized,
                        g.name AS gift_name, s.participation_id, s.result, s.distribution_mode,
                        COALESCE(l.name, 'Historique sans point de vente') AS location_name,
+                       r.public_id AS receipt_id,
                        COALESCE(a.awards, g.name) AS awards,
                        COALESCE(NULLIF(d.name, ''), d.device_uuid, 'Sans appareil') AS device_name
                 FROM winners w
@@ -51,6 +52,7 @@ final class WinnerRepository
                 JOIN gifts g ON g.id = w.gift_id
                 JOIN spins s ON s.id = w.spin_id
                 LEFT JOIN locations l ON l.id = w.location_id
+                LEFT JOIN receipts r ON r.participation_id=s.participation_id AND r.status='claimed'
                 LEFT JOIN (SELECT sa.spin_id,GROUP_CONCAT(CONCAT(g2.name,' ×',sa.quantity) ORDER BY sa.id SEPARATOR ' + ') awards FROM spin_awards sa JOIN gifts g2 ON g2.id=sa.gift_id GROUP BY sa.spin_id) a ON a.spin_id=w.spin_id
                 LEFT JOIN devices d ON d.id = s.device_id";
     }

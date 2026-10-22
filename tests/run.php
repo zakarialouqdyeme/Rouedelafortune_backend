@@ -10,6 +10,7 @@ use App\Services\LocationService;
 use App\Services\GiftProbabilityService;
 use App\Services\SpinException;
 use App\Services\SpinService;
+use App\Services\ReceiptStorage;
 use App\Auth\Session;
 
 $normalizer = new PhoneNormalizer();
@@ -125,7 +126,7 @@ if (!str_contains($statisticsHtml, '0 %') || !str_contains($statisticsHtml, 'Auc
 fwrite(STDOUT, "Empty statistics rendering test passed.\n");
 
 $settings=['campaign_name'=>'Test','campaign_description'=>'','timezone'=>'Africa/Casablanca','web_frontend_base_url'=>'https://example.com/','campaign_prize_mode'=>'random_probability','fixed_max_batch_size'=>'10000','campaign_active'=>'1','device_validation_enabled'=>'0','allow_admin_reset'=>'1','primary_color'=>'#0f766e'];
-$probabilityAnalysis=null;$resetCounts=['participants'=>0,'participations'=>0,'spins'=>0,'winners'=>0,'fixed_batches'=>0,'gift_daily_stock'=>0];
+$probabilityAnalysis=null;$resetCounts=['participants'=>0,'participations'=>0,'spins'=>0,'winners'=>0,'receipts'=>0,'fixed_batches'=>0,'gift_daily_stock'=>0];
 $_SESSION['admin']=['id'=>1,'name'=>'Super','email'=>'super@example.test','role'=>'super_admin'];ob_start();require BASE_PATH.'/src/Views/admin/settings.php';$superSettings=ob_get_clean();
 $_SESSION['admin']['role']='admin';ob_start();require BASE_PATH.'/src/Views/admin/settings.php';$adminSettings=ob_get_clean();
 if(!str_contains($superSettings,'Zone dangereuse')||!str_contains($superSettings,'EFFACER TOUT')||str_contains($adminSettings,'Zone dangereuse')){fwrite(STDERR,"FAIL reset danger-zone role visibility.\n");exit(1);}
@@ -137,3 +138,23 @@ ob_start();require BASE_PATH.'/src/Views/admin/gift-form.php';$giftFormHtml=ob_g
 if(str_contains($giftFormHtml,'name="probability_weight"')||str_contains($giftFormHtml,'name="is_no_prize"')){fwrite(STDERR,"FAIL legacy prize controls remain in gift form.\n");exit(1);}
 foreach(['name="name"','name="description"','name="image"','name="display_order"','name="active"','Configuration des gains']as$required)if(!str_contains($giftFormHtml,$required)){fwrite(STDERR,"FAIL gift form is missing {$required}.\n");exit(1);}
 fwrite(STDOUT,"Gift form legacy-field cleanup rendering test passed.\n");
+
+$receiptFixture=tempnam(sys_get_temp_dir(),'receipt-unit-');
+$receiptInvalid=tempnam(sys_get_temp_dir(),'receipt-unit-invalid-');
+$receiptOversized=tempnam(sys_get_temp_dir(),'receipt-unit-large-');
+try{
+    file_put_contents($receiptFixture,base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='));
+    file_put_contents($receiptInvalid,'not an image');
+    $largeHandle=fopen($receiptOversized,'wb');ftruncate($largeHandle,(int)App\Config\Config::get('app.receipt_upload_max_bytes',8388608)+1);fclose($largeHandle);
+    $receiptStorage=new ReceiptStorage(static fn(string$source,string$target):bool=>copy($source,$target));
+    $storedReceipt=$receiptStorage->store(['error'=>UPLOAD_ERR_OK,'tmp_name'=>$receiptFixture]);
+    if($storedReceipt['mime_type']!=='image/png'||$receiptStorage->absolutePath($storedReceipt['path'])===null){fwrite(STDERR,"FAIL valid private receipt storage.\n");exit(1);}
+    if($receiptStorage->absolutePath('../config/config.php')!==null){fwrite(STDERR,"FAIL receipt path traversal protection.\n");exit(1);}
+    try{$receiptStorage->store(['error'=>UPLOAD_ERR_OK,'tmp_name'=>$receiptInvalid]);fwrite(STDERR,"FAIL invalid receipt image accepted.\n");exit(1);}catch(SpinException$e){if($e->errorCode!=='RECEIPT_INVALID_IMAGE')throw$e;}
+    try{$receiptStorage->store(['error'=>UPLOAD_ERR_OK,'tmp_name'=>$receiptOversized]);fwrite(STDERR,"FAIL oversized receipt image accepted.\n");exit(1);}catch(SpinException$e){if($e->errorCode!=='RECEIPT_TOO_LARGE')throw$e;}
+    $receiptStorage->delete($storedReceipt['path']);
+    if($receiptStorage->absolutePath($storedReceipt['path'])!==null){fwrite(STDERR,"FAIL private receipt deletion.\n");exit(1);}
+}finally{
+    foreach([$receiptFixture,$receiptInvalid,$receiptOversized]as$tempReceipt)if(is_string($tempReceipt)&&is_file($tempReceipt))unlink($tempReceipt);
+}
+fwrite(STDOUT,"Private receipt validation/storage tests passed.\n");

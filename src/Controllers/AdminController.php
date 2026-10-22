@@ -14,6 +14,7 @@ use App\Services\CampaignResetService;
 use App\Services\CsvService;
 use App\Services\LocationService;
 use App\Services\PrizeDistributionService;
+use App\Services\ReceiptStorage;
 use App\Services\SafeDeletionService;
 use App\Services\SettingService;
 use App\Services\UploadService;
@@ -296,7 +297,7 @@ final class AdminController
         }
         $p=new Paginator();$where=[];$args=[];$q=trim((string)($_GET['q']??''));if($q!==''){$where[]='(p.full_name LIKE ? OR p.phone_original LIKE ? OR p.phone_normalized LIKE ?)';$like="%{$q}%";array_push($args,$like,$like,$like);}if(!empty($_GET['date'])){$where[]='DATE(pa.created_at)=?';$args[]=$_GET['date'];}if(!empty($_GET['status'])){$where[]='pa.status=?';$args[]=$_GET['status'];}if(!empty($_GET['result'])){$where[]='s.result=?';$args[]=$_GET['result'];}if(!empty($_GET['location_id'])){$where[]='pa.location_id=?';$args[]=(int)$_GET['location_id'];}$sqlWhere=$where?'WHERE '.implode(' AND ',$where):'';
         $count=$this->pdo->prepare("SELECT COUNT(*) FROM participations pa JOIN participants p ON p.id=pa.participant_id LEFT JOIN spins s ON s.participation_id=pa.id {$sqlWhere}");$count->execute($args);$total=(int)$count->fetchColumn();
-        $stmt=$this->pdo->prepare("SELECT pa.id participation_id,pa.status,pa.created_at played_at,p.full_name,p.phone_original,p.phone_normalized,s.result,g.name gift_name,d.name device_name,d.device_uuid,l.name location_name FROM participations pa JOIN participants p ON p.id=pa.participant_id LEFT JOIN spins s ON s.participation_id=pa.id LEFT JOIN gifts g ON g.id=s.gift_id LEFT JOIN devices d ON d.id=pa.device_id LEFT JOIN locations l ON l.id=pa.location_id {$sqlWhere} ORDER BY pa.created_at DESC LIMIT {$p->perPage} OFFSET {$p->offset()}");$stmt->execute($args);$rows=$stmt->fetchAll();$locations=$this->pdo->query('SELECT id,name FROM locations ORDER BY name')->fetchAll();
+        $stmt=$this->pdo->prepare("SELECT pa.id participation_id,pa.status,pa.created_at played_at,p.full_name,p.phone_original,p.phone_normalized,s.result,g.name gift_name,d.name device_name,d.device_uuid,l.name location_name,r.public_id receipt_id FROM participations pa JOIN participants p ON p.id=pa.participant_id LEFT JOIN spins s ON s.participation_id=pa.id LEFT JOIN gifts g ON g.id=s.gift_id LEFT JOIN devices d ON d.id=pa.device_id LEFT JOIN locations l ON l.id=pa.location_id LEFT JOIN receipts r ON r.participation_id=pa.id AND r.status='claimed' {$sqlWhere} ORDER BY pa.created_at DESC LIMIT {$p->perPage} OFFSET {$p->offset()}");$stmt->execute($args);$rows=$stmt->fetchAll();$locations=$this->pdo->query('SELECT id,name FROM locations ORDER BY name')->fetchAll();
         View::render('admin/participants',compact('rows','p','total','locations')+['title'=>'Participants']);
     }
 
@@ -350,6 +351,16 @@ final class AdminController
         }
         fclose($output);
         exit;
+    }
+
+    public function receiptImage(): never
+    {
+        AdminMiddleware::requireLogin();$publicId=(string)($_GET['id']??'');
+        if(!preg_match('/^[a-f0-9]{32}$/',$publicId)){http_response_code(404);exit('Ticket introuvable.');}
+        $stmt=$this->pdo->prepare("SELECT private_path,mime_type,file_size FROM receipts WHERE public_id=? AND status='claimed' LIMIT 1");$stmt->execute([$publicId]);$receipt=$stmt->fetch();
+        $file=$receipt?(new ReceiptStorage())->absolutePath((string)$receipt['private_path']):null;
+        if(!$receipt||$file===null){http_response_code(404);exit('Ticket introuvable.');}
+        header('Content-Type: '.$receipt['mime_type']);header('Content-Length: '.filesize($file));header('Content-Disposition: inline; filename="ticket.'.pathinfo($file,PATHINFO_EXTENSION).'"');header('Cache-Control: private, no-store, max-age=0');header('Pragma: no-cache');readfile($file);exit;
     }
 
     public function winner(): void

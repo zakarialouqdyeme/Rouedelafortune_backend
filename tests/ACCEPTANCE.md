@@ -10,7 +10,7 @@ Use a disposable staging database. Keep production mode enabled when checking er
 6. Spin once and confirm participant, completed participation, spin, stock decrement, and winner (if physical) agree. A second equivalent phone returns 409.
 7. Send two concurrent spin requests for one new phone (for example with two background `curl` processes). Exactly one must return 201 and one 409.
 8. Give a physical gift stock 1 and make it the only positive-weight eligible outcome in an isolated test campaign. Send two different phones concurrently. At most one winner receives it and remaining stock stays 0.
-9. Make the no-prize segment the only eligible segment and verify no winner row and no stock decrement.
+9. In legacy mode only, make the no-prize segment the only eligible segment and verify no winner row and no stock decrement. In either configured mode, verify no-prize gifts are absent from the wheel and cannot be selected.
 10. Reset a participation: the old participation becomes `cancelled`, its spin remains, and a new spin for the phone is accepted.
 11. Confirm and collect a winner; `collected_at` is set. A second collect action must not change it.
 12. Enable device validation. Unknown and disabled UUIDs must return `INVALID_DEVICE`; an active registered device succeeds.
@@ -37,3 +37,10 @@ Use a disposable staging database. Keep production mode enabled when checking er
 33. Hold a spin transaction open while submitting reset, then reverse the order. Confirm the shared reset lock serializes both operations and never leaves partial rows or negative stock. Inject a reset failure and verify every deletion rolls back.
 34. For gifts, reject active deletion; permanently delete an inactive dependency-free gift; archive an inactive historical gift; and block a gift referenced by an unfinished active fixed batch. Confirm archived names/images remain in historical reports/CSV but disappear from wheel, probabilities and stock selectors.
 35. For locations, reject active deletion; permanently delete an inactive dependency-free location; archive an inactive historical location. Confirm its old code no longer lists/resolves/spins, remains non-reusable, and its name remains in historical reports/CSV.
+36. Upload valid JPEG, PNG and WebP receipts with `/api/receipts`; reject a renamed text/PHP file and an image over 8 MiB. Confirm the files exist only in `storage/private/receipts` under random names and cannot be fetched directly over HTTP.
+37. Verify receipt rate limits (5 uploads per normalized phone/hour and 20 per IP/hour), the 15-minute expiration, and phone/location/device ownership errors. Confirm an expired pending file is removed during a later upload.
+38. Submit `/api/spin` without `receipt_token`, with an unknown token, and with a token already claimed. Confirm no participant, participation, stock or fixed-position mutation occurs.
+39. Send two concurrent spins using the same valid receipt token and two otherwise eligible requests. Exactly one may claim it; the other must fail without a second prize or stock deduction.
+40. Confirm a successful spin associates exactly one claimed receipt, one participation, one gift and one stock deduction. Force a database/stock failure and confirm the receipt remains pending and reusable until expiration.
+41. In Participants and Winners, confirm `Voir le ticket` opens the correct participant/location/gift image and the full-size link is readable. A historical row shows `Non disponible`. An unauthenticated image request must redirect to login and no receipt URL may appear in CSV.
+42. Run a full disposable reset containing claimed and abandoned pending tickets. Confirm receipt rows are committed as deleted before their files disappear, and inject a reset failure to confirm neither rows nor files are removed.

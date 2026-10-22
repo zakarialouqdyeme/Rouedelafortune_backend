@@ -7,7 +7,7 @@ Production-oriented PHP 8 / MariaDB application for a promotional prize wheel. I
 - PHP 8.0+ with PDO MySQL, Fileinfo, JSON, and session support
 - MariaDB 10.4+ or MySQL 8+
 - Apache with `mod_rewrite`; HTTPS in production
-- A writable `storage/logs` and `public/uploads/gifts` directory
+- Writable `storage/logs`, `storage/private/receipts`, and `public/uploads/gifts` directories
 
 No Composer, Node.js, worker, Redis, or daemon is required.
 
@@ -45,7 +45,7 @@ Do not place `config/config.php` in source control. Delete or deny web access to
 
 ## URL map
 
-- API: `/api/wheel`, `/api/locations`, `/api/locations/resolve?site=…`, `/api/check-phone`, `/api/spin`
+- API: `/api/wheel`, `/api/locations`, `/api/locations/resolve?site=…`, `/api/check-phone`, `/api/receipts`, `/api/spin`
 - Admin: `/admin`, `/admin/locations`, `/admin/gifts`, `/admin/stock`, `/admin/participants`, `/admin/winners`, `/admin/spins`, `/admin/devices`, `/admin/statistics`, `/admin/admins`, `/admin/settings`
 
 See [API.md](API.md) for Android integration contracts and error handling.
@@ -62,15 +62,21 @@ Cancelling a winner does not return inventory automatically, because the physica
 
 1. Sauvegardez les fichiers et exportez la base depuis hPanel/phpMyAdmin. Activez une courte fenêtre de maintenance pour éviter un spin pendant la migration.
 2. Téléversez le code en conservant `config/config.php`, `public/uploads/` et `storage/`.
-3. Exécutez une seule fois, dans l’ordre, `database/migrations/2026_10_21_multi_location_prizes.sql`, `database/migrations/2026_10_22_configurable_gift_probabilities.sql`, puis `database/migrations/2026_10_22_safe_deletion.sql` dans phpMyAdmin. Ces scripts sont additifs : ils ne suppriment aucune donnée historique. Le dernier ajoute `deleted_at` aux cadeaux et points de vente ainsi que le verrou transactionnel de réinitialisation. Ne relancez pas une migration déjà appliquée et n’importez jamais `database/schema.sql` sur une base existante.
+3. Exécutez une seule fois, dans l’ordre, `database/migrations/2026_10_21_multi_location_prizes.sql`, `database/migrations/2026_10_22_configurable_gift_probabilities.sql`, `database/migrations/2026_10_22_safe_deletion.sql`, puis `database/migrations/2026_10_22_receipts.sql` dans phpMyAdmin. Ces scripts sont additifs : ils ne suppriment aucune donnée historique. Les deux derniers ajoutent la suppression sûre, le verrou transactionnel et les tickets privés. Ne relancez pas une migration déjà appliquée et n’importez jamais `database/schema.sql` sur une base existante.
 4. Ouvrez **Configuration des gains**. Choisissez exactement un cadeau par défaut, puis activez autant de cadeaux spéciaux que nécessaire avec leurs fractions « X gagnants sur Y participations ». Chaque participation attribue un seul cadeau; un cadeau spécial remplace le cadeau par défaut. Vérifiez le total et la taille du lot exact avant d’enregistrer.
 5. Dans **Paramètres**, choisissez le mode global. Une configuration dont le PPCM dépasse la limite reste utilisable en mode aléatoire mais ne peut pas activer la répartition garantie.
 6. Ouvrez **Stock journalier** et renseignez chaque cadeau actif séparément pour chaque point de vente et chaque date. L’ancien stock global n’est jamais copié silencieusement vers les magasins.
 7. Vérifiez les dix liens dans **Points de vente**, testez `/api/locations`, la résolution d’un lien, puis effectuez un spin de staging. Réactivez ensuite la campagne.
 
+### Tickets de caisse sur Hostinger
+
+Créez `storage/private/receipts` hors du document root lorsque l’hébergement le permet. Le répertoire doit être accessible en écriture par PHP (`770` ou `775` selon le groupe du compte) et les fichiers sont créés en `660`. Si le projet entier se trouve sous `public_html`, conservez le `.htaccess` fourni dans `storage/private` et vérifiez qu’une requête HTTP directe vers ce répertoire renvoie 403/404.
+
+Dans la configuration PHP Hostinger, fixez `upload_max_filesize` à au moins `8M` et `post_max_size` à une valeur supérieure, par exemple `10M`. La limite applicative reste `app.receipt_upload_max_bytes = 8388608`; le jeton dure 900 secondes par défaut. Les tickets expirés en attente sont nettoyés progressivement lors des nouveaux envois et tous les tickets sont supprimés lors de la réinitialisation complète. Planifiez en plus une durée de conservation conforme aux obligations du client et effectuez toute purge hors campagne avec sauvegarde préalable de la base et des fichiers.
+
 ### Réinitialisation et suppression sûre
 
-Dans **Paramètres → Zone dangereuse**, seul un `super_admin` peut effacer les données opérationnelles. L’action exige son mot de passe actuel, le texte exact `EFFACER TOUT`, un jeton CSRF et une requête POST. Elle supprime transactionnellement `spin_awards`, `fixed_batch_positions`, `fixed_batches`, `winners`, `spins`, `participations`, `participants` et `gift_daily_stock`. Elle conserve les administrateurs, journaux d’audit, appareils, cadeaux et images, points de vente et codes, règles de probabilité et paramètres globaux. Après l’opération, configurez de nouveau le stock de chaque cadeau pour chaque point de vente avant d’accepter de nouveaux tours; aucun stock physique n’est recréé automatiquement.
+Dans **Paramètres → Zone dangereuse**, seul un `super_admin` peut effacer les données opérationnelles. L’action exige son mot de passe actuel, le texte exact `EFFACER TOUT`, un jeton CSRF et une requête POST. Elle supprime transactionnellement `receipts`, `spin_awards`, `fixed_batch_positions`, `fixed_batches`, `winners`, `spins`, `participations`, `participants` et `gift_daily_stock`; les fichiers des tickets ne sont retirés qu’après le commit. Elle conserve les administrateurs, journaux d’audit, appareils, cadeaux et images, points de vente et codes, règles de probabilité et paramètres globaux. Après l’opération, configurez de nouveau le stock de chaque cadeau pour chaque point de vente avant d’accepter de nouveaux tours; aucun stock physique n’est recréé automatiquement.
 
 Un cadeau ou point de vente doit d’abord être désactivé. Sans dépendance historique il est supprimé définitivement (ainsi que sa configuration devenue orpheline). Avec un historique il reçoit `deleted_at` et disparaît des sélecteurs et API futurs, tandis que son nom et son image/code restent disponibles aux jointures des rapports et CSV historiques. Un cadeau encore requis par une position non consommée d’un lot actif ne peut pas être supprimé. Une image de cadeau gérée par l’application n’est retirée du disque qu’après validation de la transaction et uniquement si aucun autre cadeau ne la référence.
 
@@ -95,6 +101,8 @@ Run syntax and unit smoke checks locally:
 find src public scripts tests -name '*.php' -print0 | xargs -0 -n1 php -l
 php tests/run.php
 php tests/campaign-maintenance-integration.php
+php tests/single-gift-integration.php
+php tests/receipt-integration.php
 ```
 
-Le test d’intégration crée puis supprime une base jetable nommée `rafiaa_codex_maintenance_<pid>`; il nécessite que MariaDB soit démarré et que l’utilisateur configuré dispose de `CREATE DATABASE`. Il ne cible jamais automatiquement la base de campagne configurée. For final staging acceptance, follow `tests/ACCEPTANCE.md`, including two concurrent `/api/spin` requests against a real InnoDB database.
+Les tests d’intégration créent puis suppriment des bases jetables préfixées `rafiaa_codex_`; ils nécessitent que MariaDB soit démarré et que l’utilisateur configuré dispose de `CREATE DATABASE`. Ils ne ciblent jamais automatiquement la base de campagne configurée. For final staging acceptance, follow `tests/ACCEPTANCE.md`, including two concurrent `/api/spin` requests against a real InnoDB database.

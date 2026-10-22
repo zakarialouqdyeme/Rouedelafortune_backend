@@ -46,7 +46,7 @@ if (($argv[1] ?? '') === '--reset-worker') {
     exit;
 }
 
-$control=Connection::get();
+try{$control=Connection::get();}catch(Throwable $e){fwrite(STDERR,"MariaDB unavailable: ".$e->getMessage()."\n");exit(2);}
 $database='rafiaa_codex_maintenance_'.getmypid();
 if(!preg_match('/^[a-z0-9_]+$/',$database))throw new RuntimeException('Unsafe temporary database name.');
 $control->exec("CREATE DATABASE `{$database}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
@@ -75,7 +75,7 @@ try {
     $preview=$reset->preview();
     maintenanceAssert($preview['participants']===1&&$preview['spins']===1&&$preview['winners']===1&&$preview['fixed_batches']===1,'Reset preview counts are incorrect.');
     $deleted=$reset->reset();
-    foreach(['spin_awards','fixed_batch_positions','fixed_batches','winners','spins','participations','participants','gift_daily_stock']as$table)maintenanceAssert((int)$pdo->query("SELECT COUNT(*) FROM {$table}")->fetchColumn()===0,"{$table} was not cleared.");
+    foreach(['receipts','spin_awards','fixed_batch_positions','fixed_batches','winners','spins','participations','participants','gift_daily_stock']as$table)maintenanceAssert((int)$pdo->query("SELECT COUNT(*) FROM {$table}")->fetchColumn()===0,"{$table} was not cleared.");
     maintenanceAssert((int)$pdo->query('SELECT COUNT(*) FROM gifts')->fetchColumn()===$preserved['gifts'],'Gifts were not preserved.');
     maintenanceAssert((int)$pdo->query('SELECT COUNT(*) FROM locations')->fetchColumn()===$preserved['locations'],'Locations were not preserved.');
     maintenanceAssert((int)$pdo->query('SELECT COUNT(*) FROM gift_probability_rules')->fetchColumn()===$preserved['rules'],'Probability rules were not preserved.');

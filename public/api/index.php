@@ -24,6 +24,7 @@ match ([$method, $route]) {
     ['GET', '/locations'] => $controller->locations(),
     ['GET', '/locations/resolve'] => $controller->resolveLocation(),
     ['POST', '/check-phone'] => $controller->checkPhone(),
+    ['POST', '/receipts'] => $controller->receipt(),
     ['POST', '/spin'] => $controller->spin(),
     default => JsonResponse::error('NOT_FOUND', 'Endpoint introuvable.', 404),
 };

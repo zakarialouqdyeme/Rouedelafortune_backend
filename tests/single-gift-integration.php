@@ -30,6 +30,12 @@ function assertSingleGiftResponse(array $result, int $giftId): void
     }
 }
 
+function receiptToken(PDO $pdo,int $locationId,string $phone): string
+{
+    $token=rtrim(strtr(base64_encode(random_bytes(32)),'+/','-_'),'=');$normalized=(new PhoneNormalizer())->normalize($phone);
+    $pdo->prepare("INSERT INTO receipts(public_id,token_hash,private_path,mime_type,file_size,phone_normalized,location_id,status,expires_at,uploaded_at) VALUES (?,?,?,?,?,?,?,'pending',DATE_ADD(NOW(),INTERVAL 15 MINUTE),NOW())")->execute([bin2hex(random_bytes(16)),hash('sha256',$token),bin2hex(random_bytes(24)).'.png','image/png',1,$normalized,$locationId]);return$token;
+}
+
 if (($argv[1] ?? '') === '--worker') {
     try {
         $workerPdo = new PDO(
@@ -38,7 +44,8 @@ if (($argv[1] ?? '') === '--worker') {
             (string) Config::get('database.password'),
             [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION, PDO::ATTR_EMULATE_PREPARES=>false, PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC]
         );
-        (new SpinService($workerPdo,new SettingService($workerPdo),new PhoneNormalizer()))->spin('Concurrent Test',(string)$argv[4],null,'127.0.0.1','single-gift-concurrency',null,(string)$argv[3]);
+        $workerLocation=$workerPdo->prepare('SELECT id FROM locations WHERE web_link_code=?');$workerLocation->execute([(string)$argv[3]]);$workerLocationId=(int)$workerLocation->fetchColumn();$token=receiptToken($workerPdo,$workerLocationId,(string)$argv[4]);
+        (new SpinService($workerPdo,new SettingService($workerPdo),new PhoneNormalizer()))->spin('Concurrent Test',(string)$argv[4],null,'127.0.0.1','single-gift-concurrency',null,(string)$argv[3],$token);
         fwrite(STDOUT,"success\n");
     } catch (SpinException $e) {
         fwrite(STDOUT,$e->errorCode."\n");
@@ -46,7 +53,7 @@ if (($argv[1] ?? '') === '--worker') {
     exit;
 }
 
-$control = Connection::get();
+try{$control=Connection::get();}catch(Throwable $e){fwrite(STDERR,"MariaDB unavailable: ".$e->getMessage()."\n");exit(2);}
 $database = 'rafiaa_codex_single_gift_' . getmypid();
 if (!preg_match('/^[a-z0-9_]+$/', $database)) {
     throw new RuntimeException('Unsafe temporary database name.');
@@ -83,7 +90,7 @@ try {
         $pdo->exec("UPDATE settings SET setting_value=CAST(setting_value AS UNSIGNED)+1 WHERE setting_key='gift_probability_config_version'");
     };
     $spin = static function (PDO $pdo, array $location, string $phone): array {
-        return (new SpinService($pdo,new SettingService($pdo),new PhoneNormalizer()))->spin('Integration Test',$phone,null,'127.0.0.1','single-gift-integration',null,$location['web_link_code']);
+        return (new SpinService($pdo,new SettingService($pdo),new PhoneNormalizer()))->spin('Integration Test',$phone,null,'127.0.0.1','single-gift-integration',null,$location['web_link_code'],receiptToken($pdo,(int)$location['id'],$phone));
     };
     $remaining = static function (PDO $pdo, int $locationId, int $giftId): int {
         $stmt=$pdo->prepare('SELECT remaining_stock FROM gift_daily_stock WHERE location_id=? AND gift_id=? AND stock_date=CURRENT_DATE');$stmt->execute([$locationId,$giftId]);return(int)$stmt->fetchColumn();

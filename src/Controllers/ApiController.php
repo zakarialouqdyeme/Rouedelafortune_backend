@@ -10,6 +10,7 @@ use App\Services\GiftProbabilityService;
 use App\Services\SettingService;
 use App\Services\SpinException;
 use App\Services\SpinService;
+use App\Services\ReceiptService;
 use App\Validation\Validator;
 use InvalidArgumentException;
 use Throwable;
@@ -92,7 +93,8 @@ final class ApiController
                 $_SERVER['REMOTE_ADDR'] ?? null,
                 $_SERVER['HTTP_USER_AGENT'] ?? null,
                 isset($data['location_id']) ? (int) $data['location_id'] : null,
-                isset($data['site']) ? (string) $data['site'] : null
+                isset($data['site']) ? (string) $data['site'] : null,
+                isset($data['receipt_token']) ? (string) $data['receipt_token'] : null
             );
             JsonResponse::success($result, 201);
         } catch (InvalidArgumentException $e) {
@@ -102,6 +104,19 @@ final class ApiController
         } catch (Throwable) {
             JsonResponse::error('SERVER_ERROR', 'Une erreur interne est survenue.', 500);
         }
+    }
+
+    public function receipt(): never
+    {
+        if(!str_contains(strtolower((string)($_SERVER['CONTENT_TYPE']??'')),'multipart/form-data'))JsonResponse::error('UNSUPPORTED_MEDIA_TYPE','Content-Type multipart/form-data requis.',415);
+        try{
+            $result=(new ReceiptService($this->pdo,$this->settings,new PhoneNormalizer()))->upload(
+                (array)($_FILES['receipt']??[]),(string)($_POST['phone']??''),isset($_POST['location_id'])?(int)$_POST['location_id']:null,isset($_POST['site'])?(string)$_POST['site']:null,isset($_POST['device_uuid'])?(string)$_POST['device_uuid']:null,$_SERVER['REMOTE_ADDR']??null
+            );
+            JsonResponse::success($result,201);
+        }catch(InvalidArgumentException $e){JsonResponse::error('VALIDATION_ERROR',$e->getMessage(),422,['phone'=>$e->getMessage()]);}
+        catch(SpinException $e){JsonResponse::error($e->errorCode,$e->getMessage(),$e->httpStatus);}
+        catch(Throwable){JsonResponse::error('SERVER_ERROR','Une erreur interne est survenue.',500);}
     }
 
     private function service(): SpinService

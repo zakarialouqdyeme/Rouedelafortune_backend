@@ -32,6 +32,7 @@ match ($route) {
     '/participants' => $controller->participants(),
     '/winners' => $controller->winners(),
     '/winners/export' => $controller->exportWinners(),
+    '/receipts/image' => $controller->receiptImage(),
     '/winner' => $controller->winner(),
     '/spins' => $controller->spins(),
     '/devices' => $controller->devices(),

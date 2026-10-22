@@ -1,5 +1,7 @@
 /config/config.php
 /storage/logs/*.log
+/storage/private/receipts/*
+!/storage/private/receipts/.gitkeep
 /public/uploads/gifts/*
 !/public/uploads/gifts/.gitkeep
 /public/uploads/branding/*

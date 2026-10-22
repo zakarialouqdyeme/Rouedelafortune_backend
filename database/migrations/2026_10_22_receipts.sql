@@ -1,0 +1,26 @@
+-- Additive migration. Back up the database and run once in a maintenance window.
+CREATE TABLE receipts (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    public_id CHAR(32) NOT NULL,
+    token_hash CHAR(64) NOT NULL,
+    private_path VARCHAR(255) NOT NULL,
+    mime_type VARCHAR(32) NOT NULL,
+    file_size INT UNSIGNED NOT NULL,
+    phone_normalized VARCHAR(20) NOT NULL,
+    location_id BIGINT UNSIGNED NOT NULL,
+    participation_id BIGINT UNSIGNED NULL,
+    device_uuid VARCHAR(191) NULL,
+    request_ip_hash CHAR(64) NULL,
+    status ENUM('pending','claimed','expired') NOT NULL DEFAULT 'pending',
+    expires_at DATETIME NOT NULL,
+    uploaded_at DATETIME NOT NULL,
+    claimed_at DATETIME NULL,
+    UNIQUE KEY uq_receipts_public_id (public_id),
+    UNIQUE KEY uq_receipts_token_hash (token_hash),
+    UNIQUE KEY uq_receipts_participation (participation_id),
+    KEY idx_receipts_phone_status (phone_normalized,status,expires_at),
+    KEY idx_receipts_location_status (location_id,status,expires_at),
+    KEY idx_receipts_ip_uploaded (request_ip_hash,uploaded_at),
+    CONSTRAINT fk_receipt_location FOREIGN KEY (location_id) REFERENCES locations(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_receipt_participation FOREIGN KEY (participation_id) REFERENCES participations(id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

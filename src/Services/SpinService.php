@@ -19,14 +19,19 @@ final class SpinService
         return ['eligible' => !$stmt->fetchColumn(), 'normalized_phone' => $normalized];
     }
 
-    public function spin(string $fullName, string $phoneOriginal, ?string $deviceUuid, ?string $ip, ?string $userAgent, ?int $locationId = null, ?string $site = null): array
+    public function spin(string $fullName, string $phoneOriginal, ?string $deviceUuid, ?string $ip, ?string $userAgent, ?int $locationId = null, ?string $site = null, ?string $receiptToken = null): array
     {
         if (!$this->settings->bool('campaign_active', true)) throw new SpinException('CAMPAIGN_INACTIVE', 'La campagne est actuellement inactive.', 403);
         $phone = $this->phones->normalize($phoneOriginal);
+        if (trim((string)$receiptToken)==='') throw new SpinException('RECEIPT_REQUIRED','Un ticket de caisse téléversé est requis.',422);
         $this->pdo->beginTransaction();
         try {
             CampaignLockService::acquire($this->pdo);
             $location = $this->resolveLocation($locationId, $site);
+            if(!$location)throw new SpinException('LOCATION_REQUIRED','Sélectionnez un point de vente.',422);
+            $this->ensurePhoneEligible($phone);
+            $receipts=new ReceiptService($this->pdo,$this->settings,$this->phones);
+            $receipt=$receipts->lockForClaim((string)$receiptToken,$phone,(int)$location['id'],$deviceUuid);
             try {
                 $selection = $this->settings->bool('prize_system_configured', false)
                     ? $this->selectCampaignAwards($location, date('Y-m-d')) : $this->selectLegacyGift(date('Y-m-d'));
@@ -42,6 +47,7 @@ final class SpinService
             $deviceId = $this->resolveDevice($deviceUuid);
             $participantId = $this->upsertParticipant($fullName, $phoneOriginal, $phone);
             $participationId = $this->reserveParticipation($participantId, $phone, $deviceId, $location ? (int) $location['id'] : null);
+            $receipts->claim((int)$receipt['id'],$participationId);
 
             $award = $this->singleWinningAward($selection);
 
@@ -120,6 +126,12 @@ final class SpinService
             if ($e->getCode() === '23000') throw new SpinException('PHONE_ALREADY_PLAYED', 'Ce numéro a déjà participé.', 409);
             throw $e;
         }
+    }
+
+    private function ensurePhoneEligible(string $phone): void
+    {
+        $stmt=$this->pdo->prepare("SELECT id FROM participations WHERE phone_normalized=? AND status IN ('reserved','completed') LIMIT 1 FOR UPDATE");$stmt->execute([$phone]);
+        if($stmt->fetchColumn())throw new SpinException('PHONE_ALREADY_PLAYED','Ce numéro a déjà participé.',409);
     }
 
     private function selectCampaignAwards(?array $location, string $date): array

@@ -8,6 +8,8 @@ return [
         'timezone' => 'Africa/Casablanca',
         'session_timeout' => 1800,
         'upload_max_bytes' => 5242880,
+        'receipt_upload_max_bytes' => 8388608,
+        'receipt_token_ttl_seconds' => 900,
     ],
     'database' => [
         'host' => 'localhost',
