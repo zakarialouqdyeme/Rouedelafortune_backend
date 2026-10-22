@@ -72,8 +72,13 @@ $large=GiftProbabilityService::analyse($makeRules([2=>[1,997],3=>[1,991]]),10000
 $url = LocationService::normalizeFrontendUrl('https://example.com/deployment/subfolder');
 if ($url !== 'https://example.com/deployment/subfolder/') { fwrite(STDERR,"FAIL frontend URL normalization.\n"); exit(1); }
 if (LocationService::normalizeFrontendUrl('https://example.com/') !== 'https://example.com/') { fwrite(STDERR,"FAIL root frontend URL normalization.\n"); exit(1); }
+if (LocationService::normalizeFrontendUrl('http://localhost:8080/app') !== 'http://localhost:8080/app/') { fwrite(STDERR,"FAIL local HTTP frontend URL.\n"); exit(1); }
+if (LocationService::normalizeFrontendUrl('http://192.168.1.25/app/') !== 'http://192.168.1.25/app/') { fwrite(STDERR,"FAIL private-network HTTP frontend URL.\n"); exit(1); }
 foreach (['javascript:alert(1)','https://user:pass@example.com/','https://example.com/?x=1','https://example.com/#x'] as $invalidUrl) {
     try { LocationService::normalizeFrontendUrl($invalidUrl); fwrite(STDERR,"FAIL unsafe URL accepted.\n"); exit(1); } catch (InvalidArgumentException) {}
+}
+if (App\Config\Config::get('app.env', 'production') === 'production') {
+    try { LocationService::normalizeFrontendUrl('http://example.com/app'); fwrite(STDERR,"FAIL production HTTP URL accepted.\n"); exit(1); } catch (InvalidArgumentException) {}
 }
 fwrite(STDOUT,"Configurable probability, dynamic batch, and frontend URL tests passed.\n");
 

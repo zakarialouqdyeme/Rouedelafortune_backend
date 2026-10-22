@@ -2,7 +2,6 @@
 
 namespace App\Helpers;
 
-use App\Config\Config;
 use Throwable;
 
 final class Logger
@@ -12,9 +11,7 @@ final class Logger
         $line = sprintf('[%s] %s', date('c'), $message);
         if ($e) {
             $line .= sprintf(' | %s at %s:%d', $e->getMessage(), $e->getFile(), $e->getLine());
-            if (Config::get('app.env', 'production') !== 'production') {
-                $line .= ' | trace: ' . str_replace(["\r", "\n"], [' ', ' <- '], $e->getTraceAsString());
-            }
+            $line .= ' | trace: ' . str_replace(["\r", "\n"], [' ', ' <- '], $e->getTraceAsString());
         }
         if ($context) {
             $line .= ' | ' . json_encode($context, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);

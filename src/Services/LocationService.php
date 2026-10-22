@@ -69,8 +69,11 @@ final class LocationService
             throw new \InvalidArgumentException('L’URL ne doit contenir ni identifiants, ni paramètres, ni fragment.');
         }
         $host = strtolower((string) $parts['host']);
-        $local = in_array($host, ['localhost', '127.0.0.1', '::1'], true) || str_ends_with($host, '.test');
-        if ($scheme !== 'https' && !(Config::get('app.env', 'production') !== 'production' && $local)) {
+        $localName = $host === 'localhost' || str_ends_with($host, '.localhost') || str_ends_with($host, '.test');
+        $localIp = filter_var($host, FILTER_VALIDATE_IP) !== false
+            && filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false;
+        $local = $localName || $localIp;
+        if ($scheme !== 'https' && Config::get('app.env', 'production') === 'production' && !$local) {
             throw new \InvalidArgumentException('HTTPS est obligatoire en production.');
         }
         $port = isset($parts['port']) ? ':' . (int) $parts['port'] : '';

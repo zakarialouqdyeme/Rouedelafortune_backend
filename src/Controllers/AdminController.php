@@ -388,6 +388,7 @@ final class AdminController
             $this->csrf();
             try {
                 $color = preg_match('/^#[0-9a-fA-F]{6}$/', (string) ($_POST['primary_color'] ?? '')) ? $_POST['primary_color'] : '#0f766e';
+                $frontend = LocationService::normalizeFrontendUrl((string) ($_POST['web_frontend_base_url'] ?? ''));
                 $logoPath = (string) $service->get('logo_path', '');
                 if (isset($_FILES['logo']) && ($_FILES['logo']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) $logoPath = (new UploadService())->image($_FILES['logo'], 'branding');
                 $mode = in_array($_POST['campaign_prize_mode'] ?? '', [PrizeDistributionService::RANDOM, PrizeDistributionService::FIXED], true) ? $_POST['campaign_prize_mode'] : PrizeDistributionService::RANDOM;
@@ -396,7 +397,6 @@ final class AdminController
                     $probabilities=new \App\Services\GiftProbabilityService($this->pdo,$service);$global=\App\Services\GiftProbabilityService::analyse($probabilities->effectiveRules(),(int)$fixedMax);if(!$global['fixed_batch_allowed'])throw new \RuntimeException('La configuration globale dépasse la taille maximale du lot exact. Modifiez les ratios avant d’activer la répartition garantie.');
                     $customLocations=$this->pdo->query("SELECT id FROM locations WHERE probability_rules_override=1 AND (distribution_mode_override IS NULL OR distribution_mode_override='fixed_quota')")->fetchAll();foreach($customLocations as$custom){$analysis=\App\Services\GiftProbabilityService::analyse($probabilities->effectiveRules((int)$custom['id']),(int)$fixedMax);if(!$analysis['fixed_batch_allowed'])throw new \RuntimeException('Une configuration spécifique de point de vente dépasse la taille maximale du lot exact.');}
                 }
-                $frontend = LocationService::normalizeFrontendUrl((string) ($_POST['web_frontend_base_url'] ?? ''));
                 $oldMode = (string) $service->get('campaign_prize_mode', '');
                 $values = [
                     'campaign_name'=>trim((string)($_POST['campaign_name']??'')), 'campaign_description'=>trim((string)($_POST['campaign_description']??'')),
@@ -408,10 +408,18 @@ final class AdminController
                 $service->save($values);
                 $this->audit->log('settings_updated','settings',null,['old_mode'=>$oldMode,'new_mode'=>$mode]);
                 $this->pdo->commit();
-                flash('success','Paramètres enregistrés.');
-            } catch (\RuntimeException $e) {
+                flash('success','Paramètres enregistrés. Les liens des points de vente utilisent désormais l’URL configurée.');
+            } catch (\PDOException $e) {
+                if ($this->pdo->inTransaction()) $this->pdo->rollBack();
+                Logger::error('Settings database update failed', $e);
+                flash('error','Impossible d’enregistrer les paramètres pour le moment. Réessayez plus tard.');
+            } catch (\InvalidArgumentException|\RuntimeException $e) {
                 if ($this->pdo->inTransaction()) $this->pdo->rollBack();
                 flash('error',$e->getMessage());
+            } catch (Throwable $e) {
+                if ($this->pdo->inTransaction()) $this->pdo->rollBack();
+                Logger::error('Settings update failed', $e);
+                flash('error','Impossible d’enregistrer les paramètres pour le moment. Réessayez plus tard.');
             }
             redirect('/admin/settings');
         }
