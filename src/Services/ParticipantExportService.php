@@ -30,12 +30,12 @@ final class ParticipantExportService
         $sql="SELECT pa.id participation_id,p.full_name,p.phone_original,
                     COALESCE(l.name,'Historique sans point de vente') location_name,
                     pa.created_at participation_at,s.created_at spin_at,pa.status,s.result,
-                    COALESCE(a.gifts,CASE WHEN s.result='winner' THEN g.name ELSE 'Sans gain' END) gifts,
+                    COALESCE(a.gifts,CASE WHEN s.id IS NULL THEN '' WHEN s.result='winner' THEN g.name ELSE 'Sans gain' END) gifts,
                     COALESCE(a.total_quantity,CASE WHEN s.result='winner' AND g.id IS NOT NULL THEN 1 ELSE 0 END) total_quantity,
                     w.reference_code,IF(r.id IS NULL,'Non','Oui') receipt_available
               FROM participations pa
               JOIN participants p ON p.id=pa.participant_id
-              JOIN spins s ON s.participation_id=pa.id
+              LEFT JOIN spins s ON s.participation_id=pa.id
               LEFT JOIN locations l ON l.id=pa.location_id
               LEFT JOIN gifts g ON g.id=s.gift_id
               LEFT JOIN winners w ON w.spin_id=s.id
@@ -49,15 +49,15 @@ final class ParticipantExportService
               {$where}
              ORDER BY COALESCE(l.name,'Historique sans point de vente'),pa.created_at,pa.id";
         $stmt=$this->pdo->prepare($sql);$stmt->execute($args);
-        while($row=$stmt->fetch())yield $row;
+        return (function()use($stmt):\Generator{while($row=$stmt->fetch())yield$row;})();
     }
 
     public function summary(array $filters): array
     {
         [$where,$args]=$this->where($filters);
-        $totals=$this->pdo->prepare("SELECT COUNT(*) participants,COUNT(s.id) spins,COALESCE(SUM(s.result='winner'),0) winners,COALESCE(SUM(COALESCE(a.total_quantity,IF(s.result='winner',1,0))),0) gifts FROM participations pa JOIN spins s ON s.participation_id=pa.id LEFT JOIN (SELECT spin_id,SUM(quantity) total_quantity FROM spin_awards GROUP BY spin_id)a ON a.spin_id=s.id LEFT JOIN locations l ON l.id=pa.location_id {$where}");
+        $totals=$this->pdo->prepare("SELECT COUNT(*) participants,COUNT(s.id) spins,COALESCE(SUM(s.result='winner'),0) winners,COALESCE(SUM(COALESCE(a.total_quantity,IF(s.result='winner' AND s.gift_id IS NOT NULL,1,0))),0) gifts FROM participations pa LEFT JOIN spins s ON s.participation_id=pa.id LEFT JOIN (SELECT spin_id,SUM(quantity) total_quantity FROM spin_awards GROUP BY spin_id)a ON a.spin_id=s.id LEFT JOIN locations l ON l.id=pa.location_id {$where}");
         $totals->execute($args);
-        $byLocation=$this->pdo->prepare("SELECT pa.location_id,COALESCE(l.name,'Historique sans point de vente') location_name,COUNT(*) participants,COALESCE(SUM(COALESCE(a.total_quantity,IF(s.result='winner',1,0))),0) gifts FROM participations pa JOIN spins s ON s.participation_id=pa.id LEFT JOIN locations l ON l.id=pa.location_id LEFT JOIN (SELECT spin_id,SUM(quantity) total_quantity FROM spin_awards GROUP BY spin_id)a ON a.spin_id=s.id {$where} GROUP BY pa.location_id,l.name ORDER BY location_name");
+        $byLocation=$this->pdo->prepare("SELECT pa.location_id,COALESCE(l.name,'Historique sans point de vente') location_name,COUNT(*) participants,COALESCE(SUM(COALESCE(a.total_quantity,IF(s.result='winner' AND s.gift_id IS NOT NULL,1,0))),0) gifts FROM participations pa LEFT JOIN spins s ON s.participation_id=pa.id LEFT JOIN locations l ON l.id=pa.location_id LEFT JOIN (SELECT spin_id,SUM(quantity) total_quantity FROM spin_awards GROUP BY spin_id)a ON a.spin_id=s.id {$where} GROUP BY pa.location_id,l.name ORDER BY location_name");
         $byLocation->execute($args);
         return ['totals'=>$totals->fetch(),'locations'=>$byLocation->fetchAll()];
     }
@@ -65,14 +65,14 @@ final class ParticipantExportService
     public function locations(array $filters): array
     {
         [$where,$args]=$this->where($filters);
-        $stmt=$this->pdo->prepare("SELECT DISTINCT pa.location_id,COALESCE(l.name,'Historique sans point de vente') name FROM participations pa JOIN spins s ON s.participation_id=pa.id LEFT JOIN locations l ON l.id=pa.location_id {$where} ORDER BY name");
+        $stmt=$this->pdo->prepare("SELECT DISTINCT pa.location_id,COALESCE(l.name,'Historique sans point de vente') name FROM participations pa LEFT JOIN locations l ON l.id=pa.location_id {$where} ORDER BY name");
         $stmt->execute($args);return$stmt->fetchAll();
     }
 
     public static function csvRow(array $row): array
     {
-        $at=strtotime((string)$row['participation_at']);$spinAt=strtotime((string)$row['spin_at']);
-        return [(int)$row['participation_id'],$row['full_name'],$row['phone_original'],$row['location_name'],date('d/m/Y',$at),date('H:i:s',$at),$row['gifts']?:'Sans gain',(int)$row['total_quantity'],$row['reference_code']?:'',date('d/m/Y H:i:s',$spinAt),$row['status'],$row['receipt_available']];
+        $at=strtotime((string)$row['participation_at']);$spinAt=$row['spin_at']?strtotime((string)$row['spin_at']):null;$statuses=['reserved'=>'Réservé','completed'=>'Terminé','cancelled'=>'Réinitialisé'];
+        return [(int)$row['participation_id'],$row['full_name'],$row['phone_original'],$row['location_name'],date('d/m/Y',$at),date('H:i:s',$at),$row['gifts']?:'',(int)$row['total_quantity'],$row['reference_code']?:'',$spinAt?date('d/m/Y H:i:s',$spinAt):'',$statuses[$row['status']]??$row['status'],$row['receipt_available']];
     }
 
     private function where(array $filters, ?int $onlyLocationId=null): array
