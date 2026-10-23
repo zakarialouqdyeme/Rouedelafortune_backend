@@ -12,7 +12,10 @@ use App\Repositories\WinnerRepository;
 use App\Services\AuditService;
 use App\Services\CampaignResetService;
 use App\Services\CsvService;
+use App\Services\ExcelXmlWriter;
+use App\Services\GlobalStockService;
 use App\Services\LocationService;
+use App\Services\ParticipantExportService;
 use App\Services\PrizeDistributionService;
 use App\Services\ReceiptStorage;
 use App\Services\SafeDeletionService;
@@ -205,29 +208,45 @@ final class AdminController
         if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) $date = date('Y-m-d');
         $locations = $this->pdo->query('SELECT id,name FROM locations WHERE deleted_at IS NULL ORDER BY active DESC,name')->fetchAll();
         $locationId = (int) ($_GET['location_id'] ?? $_POST['location_id'] ?? ($locations[0]['id'] ?? 0));
+        $globalLocations=$this->pdo->query('SELECT id,name FROM locations WHERE active=1 AND deleted_at IS NULL ORDER BY name')->fetchAll();
+        $globalGifts=$this->pdo->query('SELECT id,name FROM gifts WHERE active=1 AND is_no_prize=0 AND deleted_at IS NULL ORDER BY display_order,id')->fetchAll();
+        $globalPreview=null;$globalInput=['global_date'=>date('Y-m-d'),'target_scope'=>'all','location_ids'=>[],'operation'=>'set','existing_policy'=>'skip','global_stock'=>[]];
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-            $this->csrf(); $this->pdo->beginTransaction();
-            try {
-                (new LocationService($this->pdo, new SettingService($this->pdo)))->resolveId($locationId, true);
-                $find = $this->pdo->prepare('SELECT initial_stock,remaining_stock FROM gift_daily_stock WHERE location_id=? AND gift_id=? AND stock_date=? FOR UPDATE');
-                $insert = $this->pdo->prepare('INSERT INTO gift_daily_stock (location_id,gift_id,stock_date,initial_stock,remaining_stock,created_at,updated_at) VALUES (?,?,?,?,?,NOW(),NOW())');
-                $update = $this->pdo->prepare('UPDATE gift_daily_stock SET initial_stock=?,remaining_stock=?,updated_at=NOW() WHERE location_id=? AND gift_id=? AND stock_date=?');
-                foreach ((array) ($_POST['stock'] ?? []) as $giftId => $raw) {
-                    $newInitial = filter_var($raw, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
-                    if ($newInitial === false) throw new \RuntimeException('Les stocks doivent être des entiers positifs.');
-                    $find->execute([$locationId,(int)$giftId,$date]); $row=$find->fetch();
-                    if ($row) {
-                        $distributed=(int)$row['initial_stock']-(int)$row['remaining_stock'];
-                        if ($newInitial < $distributed) throw new \RuntimeException("Le stock ne peut pas être inférieur aux {$distributed} cadeaux déjà distribués.");
-                        $update->execute([$newInitial,$newInitial-$distributed,$locationId,(int)$giftId,$date]);
-                    } else $insert->execute([$locationId,(int)$giftId,$date,$newInitial,$newInitial]);
-                }
-                $this->audit->log('stock_updated','stock',null,['date'=>$date,'location_id'=>$locationId]); $this->pdo->commit();
-                flash('success','Stock mis à jour en conservant les quantités déjà distribuées.'); redirect('/admin/stock?date='.$date.'&location_id='.$locationId);
-            } catch (Throwable $e) { if($this->pdo->inTransaction())$this->pdo->rollBack(); flash('error',$e instanceof \RuntimeException?$e->getMessage():'Impossible de mettre à jour le stock.'); }
+            $this->csrf();
+            if(($_POST['form_type']??'location_stock')==='global_stock'){
+                $globalInput=['global_date'=>(string)($_POST['global_date']??''),'target_scope'=>(string)($_POST['target_scope']??'all'),'location_ids'=>(array)($_POST['location_ids']??[]),'operation'=>(string)($_POST['operation']??'set'),'existing_policy'=>(string)($_POST['existing_policy']??'skip'),'global_stock'=>(array)($_POST['global_stock']??[])];
+                $targetIds=$globalInput['target_scope']==='selected'?$globalInput['location_ids']:[];$service=new GlobalStockService($this->pdo,$this->audit);
+                try{
+                    if(!in_array($globalInput['target_scope'],['all','selected'],true))throw new \RuntimeException('Cible de stock invalide.');
+                    if($globalInput['target_scope']==='selected'&&!$targetIds)throw new \RuntimeException('Sélectionnez au moins un point de vente.');
+                    if(($_POST['global_action']??'preview')==='apply'){
+                        if(($_POST['confirmation']??'')!=='APPLIQUER')throw new \RuntimeException('La confirmation APPLIQUER est requise.');
+                        $applied=$service->apply($globalInput['global_date'],$targetIds,$globalInput['global_stock'],$globalInput['operation'],$globalInput['existing_policy']);
+                        flash('success',number_format((int)$applied['applied_count'],0,',',' ').' lignes de stock ont été mises à jour sans réinitialiser les quantités distribuées.');redirect('/admin/stock?date='.$applied['date'].'&location_id='.$locationId);
+                    }
+                    $globalPreview=$service->preview($globalInput['global_date'],$targetIds,$globalInput['global_stock'],$globalInput['operation'],$globalInput['existing_policy']);
+                }catch(Throwable$e){flash('error',$e instanceof \RuntimeException?$e->getMessage():'Impossible de préparer le stock global.');}
+            }else{
+                $this->pdo->beginTransaction();
+                try {
+                    (new LocationService($this->pdo, new SettingService($this->pdo)))->resolveId($locationId, true);
+                    $find = $this->pdo->prepare('SELECT initial_stock,remaining_stock FROM gift_daily_stock WHERE location_id=? AND gift_id=? AND stock_date=? FOR UPDATE');
+                    $insert = $this->pdo->prepare('INSERT INTO gift_daily_stock (location_id,gift_id,stock_date,initial_stock,remaining_stock,created_at,updated_at) VALUES (?,?,?,?,?,NOW(),NOW())');
+                    $update = $this->pdo->prepare('UPDATE gift_daily_stock SET initial_stock=?,remaining_stock=?,updated_at=NOW() WHERE location_id=? AND gift_id=? AND stock_date=?');
+                    foreach ((array) ($_POST['stock'] ?? []) as $giftId => $raw) {
+                        $newInitial = filter_var($raw, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+                        if ($newInitial === false) throw new \RuntimeException('Les stocks doivent être des entiers positifs.');
+                        $find->execute([$locationId,(int)$giftId,$date]); $row=$find->fetch();
+                        if ($row) {$distributed=(int)$row['initial_stock']-(int)$row['remaining_stock'];if ($newInitial < $distributed) throw new \RuntimeException("Le stock ne peut pas être inférieur aux {$distributed} cadeaux déjà distribués.");$update->execute([$newInitial,$newInitial-$distributed,$locationId,(int)$giftId,$date]);}
+                        else $insert->execute([$locationId,(int)$giftId,$date,$newInitial,$newInitial]);
+                    }
+                    $this->audit->log('stock_updated','stock',null,['date'=>$date,'location_id'=>$locationId]); $this->pdo->commit();
+                    flash('success','Stock mis à jour en conservant les quantités déjà distribuées.'); redirect('/admin/stock?date='.$date.'&location_id='.$locationId);
+                } catch (Throwable $e) { if($this->pdo->inTransaction())$this->pdo->rollBack(); flash('error',$e instanceof \RuntimeException?$e->getMessage():'Impossible de mettre à jour le stock.'); }
+            }
         }
         $stmt=$this->pdo->prepare('SELECT g.id,g.name,COALESCE(s.initial_stock,0) initial_stock,COALESCE(s.remaining_stock,0) remaining_stock FROM gifts g LEFT JOIN gift_daily_stock s ON s.gift_id=g.id AND s.location_id=? AND s.stock_date=? WHERE g.is_no_prize=0 AND g.deleted_at IS NULL ORDER BY g.display_order,g.id');$stmt->execute([$locationId,$date]);$stocks=$stmt->fetchAll();
-        View::render('admin/stock',compact('date','stocks','locations','locationId')+['title'=>'Stock journalier']);
+        View::render('admin/stock',compact('date','stocks','locations','locationId','globalLocations','globalGifts','globalPreview','globalInput')+['title'=>'Stock journalier']);
     }
 
     public function locations(): void
@@ -297,8 +316,14 @@ final class AdminController
         }
         $p=new Paginator();$where=[];$args=[];$q=trim((string)($_GET['q']??''));if($q!==''){$where[]='(p.full_name LIKE ? OR p.phone_original LIKE ? OR p.phone_normalized LIKE ?)';$like="%{$q}%";array_push($args,$like,$like,$like);}if(!empty($_GET['date'])){$where[]='DATE(pa.created_at)=?';$args[]=$_GET['date'];}if(!empty($_GET['status'])){$where[]='pa.status=?';$args[]=$_GET['status'];}if(!empty($_GET['result'])){$where[]='s.result=?';$args[]=$_GET['result'];}if(!empty($_GET['location_id'])){$where[]='pa.location_id=?';$args[]=(int)$_GET['location_id'];}$sqlWhere=$where?'WHERE '.implode(' AND ',$where):'';
         $count=$this->pdo->prepare("SELECT COUNT(*) FROM participations pa JOIN participants p ON p.id=pa.participant_id LEFT JOIN spins s ON s.participation_id=pa.id {$sqlWhere}");$count->execute($args);$total=(int)$count->fetchColumn();
-        $stmt=$this->pdo->prepare("SELECT pa.id participation_id,pa.status,pa.created_at played_at,p.full_name,p.phone_original,p.phone_normalized,s.result,g.name gift_name,d.name device_name,d.device_uuid,l.name location_name,r.public_id receipt_id FROM participations pa JOIN participants p ON p.id=pa.participant_id LEFT JOIN spins s ON s.participation_id=pa.id LEFT JOIN gifts g ON g.id=s.gift_id LEFT JOIN devices d ON d.id=pa.device_id LEFT JOIN locations l ON l.id=pa.location_id LEFT JOIN receipts r ON r.participation_id=pa.id AND r.status='claimed' {$sqlWhere} ORDER BY pa.created_at DESC LIMIT {$p->perPage} OFFSET {$p->offset()}");$stmt->execute($args);$rows=$stmt->fetchAll();$locations=$this->pdo->query('SELECT id,name FROM locations ORDER BY name')->fetchAll();
-        View::render('admin/participants',compact('rows','p','total','locations')+['title'=>'Participants']);
+        $stmt=$this->pdo->prepare("SELECT pa.id participation_id,pa.status,pa.created_at played_at,p.full_name,p.phone_original,p.phone_normalized,s.result,g.name gift_name,d.name device_name,d.device_uuid,l.name location_name,r.public_id receipt_id FROM participations pa JOIN participants p ON p.id=pa.participant_id LEFT JOIN spins s ON s.participation_id=pa.id LEFT JOIN gifts g ON g.id=s.gift_id LEFT JOIN devices d ON d.id=pa.device_id LEFT JOIN locations l ON l.id=pa.location_id LEFT JOIN receipts r ON r.participation_id=pa.id AND r.status='claimed' {$sqlWhere} ORDER BY pa.created_at DESC LIMIT {$p->perPage} OFFSET {$p->offset()}");$stmt->execute($args);$rows=$stmt->fetchAll();$locations=$this->pdo->query('SELECT id,name,active,deleted_at FROM locations ORDER BY name')->fetchAll();$exportStart=(new \DateTimeImmutable('-29 days'))->format('Y-m-d');$exportEnd=date('Y-m-d');
+        View::render('admin/participants',compact('rows','p','total','locations','exportStart','exportEnd')+['title'=>'Participants']);
+    }
+
+    public function exportParticipants(): never
+    {
+        AdminMiddleware::requireLogin();if($_SERVER['REQUEST_METHOD']!=='POST'){http_response_code(405);exit;}$this->csrf();
+        try{$service=new ParticipantExportService($this->pdo);$filters=$service->filters((string)($_POST['date_from']??''),(string)($_POST['date_to']??''),isset($_POST['complete_history']),(array)($_POST['location_ids']??[]));$format=(string)($_POST['format']??'csv');if(!in_array($format,['csv','excel'],true))throw new \RuntimeException('Format d’export invalide.');$summary=$service->summary($filters);$count=(int)$summary['totals']['participants'];$this->audit->log('participants_global_exported','participation',null,['date_from'=>$filters['start'],'date_to'=>$filters['end'],'complete_history'=>$filters['start']===null,'location_ids'=>$filters['location_ids'],'format'=>$format,'record_count'=>$count]);$stamp=date('Y-m-d-His');header('Cache-Control: private, no-store, no-cache, must-revalidate');header('Pragma: no-cache');header('X-Content-Type-Options: nosniff');if($format==='csv'){header('Content-Type: text/csv; charset=UTF-8');header('Content-Disposition: attachment; filename="participations-globales-'.$stamp.'.csv"');$out=fopen('php://output','wb');fwrite($out,"\xEF\xBB\xBF");fputcsv($out,ParticipantExportService::HEADERS,';');foreach($service->rows($filters)as$row)fputcsv($out,array_map([CsvService::class,'spreadsheetSafe'],ParticipantExportService::csvRow($row)),';');fclose($out);exit;}header('Content-Type: application/vnd.ms-excel; charset=UTF-8');header('Content-Disposition: attachment; filename="participations-globales-'.$stamp.'.xml"');$out=fopen('php://output','wb');$writer=new ExcelXmlWriter($out);$writer->begin();$period=$filters['start']===null?'Historique complet':$filters['start'].' au '.$filters['end'];$summaryRows=[['Récapitulatif global','Valeur'],['Période',$period],['Participations',(int)$summary['totals']['participants']],['Tours',(int)$summary['totals']['spins']],['Gagnants',(int)$summary['totals']['winners']],['Cadeaux distribués',(int)$summary['totals']['gifts']],[],['Point de vente','Participations','Cadeaux distribués']];foreach($summary['locations']as$location)$summaryRows[]=[$location['location_name'],(int)$location['participants'],(int)$location['gifts']];$writer->sheet('Récapitulatif global',$summaryRows);$all=(function()use($service,$filters){yield ParticipantExportService::HEADERS;foreach($service->rows($filters)as$row)yield ParticipantExportService::csvRow($row);})();$writer->sheet('Toutes les participations',$all);foreach($service->locations($filters)as$location){$id=$location['location_id']===null?0:(int)$location['location_id'];$locationRows=(function()use($service,$filters,$id){yield ParticipantExportService::HEADERS;foreach($service->rows($filters,$id)as$row)yield ParticipantExportService::csvRow($row);})();$writer->sheet((string)$location['name'],$locationRows);}$writer->end();fclose($out);exit;}catch(\RuntimeException$e){flash('error',$e->getMessage());redirect('/admin/participants');}
     }
 
     public function winners(): void

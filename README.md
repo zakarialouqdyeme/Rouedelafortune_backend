@@ -50,6 +50,12 @@ Do not place `config/config.php` in source control. Delete or deny web access to
 
 See [API.md](API.md) for Android integration contracts and error handling.
 
+## Exports globaux et stock global
+
+La page **Participants** propose un export global protégé par session et CSRF. Le CSV UTF-8 contient une ligne par participation réelle, ordonnée par point de vente et date. Le format **Excel multi-feuilles** est un classeur XML Spreadsheet 2003 sans dépendance externe : récapitulatif, toutes les participations, puis une feuille par point de vente. Les points de vente inactifs ou archivés restent inclus dans l’historique. Aucun chemin, jeton ou URL de ticket de caisse n’est exporté.
+
+La page **Stock journalier** contient aussi **Stock global journalier**. L’aperçu obligatoire montre chaque allocation avant confirmation. **Définir** conserve les quantités déjà distribuées (`nouveau restant = nouvel initial − distribué`) et **Ajouter** augmente l’initial et le restant du même montant. Le mode prudent ne touche pas les lignes existantes; leur remplacement doit être choisi explicitement. Seuls les cadeaux et points de vente actifs sont ciblés, les jours passés sont bloqués dans l’outil global, et chaque point de vente garde sa propre ligne de stock.
+
 ## Concurrency and business integrity
 
 `participations.active_phone` is a stored generated column that is populated only for `reserved` and `completed` records. Its unique index makes simultaneous equivalent-phone reservations mutually exclusive while allowing a cancelled historical record to remain after an explicit admin reset.
@@ -103,6 +109,7 @@ php tests/run.php
 php tests/campaign-maintenance-integration.php
 php tests/single-gift-integration.php
 php tests/receipt-integration.php
+php tests/global-admin-integration.php
 ```
 
 Les tests d’intégration créent puis suppriment des bases jetables préfixées `rafiaa_codex_`; ils nécessitent que MariaDB soit démarré et que l’utilisateur configuré dispose de `CREATE DATABASE`. Ils ne ciblent jamais automatiquement la base de campagne configurée. For final staging acceptance, follow `tests/ACCEPTANCE.md`, including two concurrent `/api/spin` requests against a real InnoDB database.
