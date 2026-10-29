@@ -108,6 +108,7 @@ find src public scripts tests -name '*.php' -print0 | xargs -0 -n1 php -l
 php tests/run.php
 php tests/campaign-maintenance-integration.php
 php tests/single-gift-integration.php
+php tests/fixed-quota-integrity-integration.php
 php tests/receipt-integration.php
 php tests/global-admin-integration.php
 ```

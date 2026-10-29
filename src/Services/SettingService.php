@@ -39,4 +39,9 @@ final class SettingService
         }
         $this->cache = null;
     }
+
+    public function clearCache(): void
+    {
+        $this->cache = null;
+    }
 }

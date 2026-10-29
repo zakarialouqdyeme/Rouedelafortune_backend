@@ -129,7 +129,7 @@ try {
     $pdo->prepare('UPDATE locations SET active=0 WHERE id=?')->execute([$locationId]);
     maintenanceAssert($remove->removeLocation($locationId)['mode']==='archive','Historical location was not archived.');
     try{(new LocationService($pdo,new SettingService($pdo)))->resolveCode($preserved['code']);throw new RuntimeException('Archived location code resolved.');}catch(SpinException $e){maintenanceAssert($e->errorCode==='LOCATION_NOT_FOUND','Archived location returned the wrong API error.');}
-    maintenanceAssert((int)$pdo->query("SELECT COUNT(*) FROM admin_audit_logs WHERE action IN ('campaign_data_reset','gift_removed','location_removed')")>=4,'Maintenance audit records are missing.');
+    maintenanceAssert((int)$pdo->query("SELECT COUNT(*) FROM admin_audit_logs WHERE action IN ('campaign_data_reset','gift_removed','location_removed')")->fetchColumn()>=4,'Maintenance audit records are missing.');
     fwrite(STDOUT,"Campaign maintenance MariaDB integration tests passed.\n");
 } catch(Throwable $e) {$failure=$e;} finally {$control->exec("DROP DATABASE IF EXISTS `{$database}`");}
 if($failure!==null){fwrite(STDERR,$failure::class.': '.$failure->getMessage()."\n".$failure->getTraceAsString()."\n");exit(1);}

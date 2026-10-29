@@ -184,16 +184,49 @@ final class SpinService
 
     private function nextFixedPosition(int $locationId, array $analysis): array
     {
-        $stmt = $this->pdo->prepare("SELECT p.id position_id,p.gift_id,b.id batch_id,JSON_UNQUOTE(JSON_EXTRACT(b.configuration_snapshot,'$.guaranteed_gift_id')) base_gift_id FROM fixed_batches b JOIN fixed_batch_positions p ON p.batch_id=b.id WHERE b.location_id=? AND b.status='active' AND p.consumed_at IS NULL ORDER BY p.position_number LIMIT 1 FOR UPDATE");
-        $stmt->execute([$locationId]); $position = $stmt->fetch(); if ($position) return $position;
+        $batches=$this->pdo->prepare("SELECT id,batch_number,batch_length,configuration_snapshot FROM fixed_batches WHERE location_id=? AND status='active' ORDER BY batch_number,id FOR UPDATE");
+        $batches->execute([$locationId]);$active=$batches->fetchAll();
+        if(count($active)>1)throw new SpinException('FIXED_BATCH_STATE_CONFLICT','Plusieurs lots actifs existent pour ce point de vente. Aucun résultat ne sera attribué avant vérification.',503);
+        if($active){
+            $batch=$active[0];$this->assertFixedBatchIntegrity($batch);
+            $position=$this->pdo->prepare("SELECT p.id position_id,p.gift_id,b.id batch_id,JSON_UNQUOTE(JSON_EXTRACT(b.configuration_snapshot,'$.guaranteed_gift_id')) base_gift_id FROM fixed_batches b JOIN fixed_batch_positions p ON p.batch_id=b.id WHERE b.id=? AND p.consumed_at IS NULL ORDER BY p.position_number LIMIT 1 FOR UPDATE");
+            $position->execute([$batch['id']]);$row=$position->fetch();if($row)return$row;
+            $this->pdo->prepare("UPDATE fixed_batches SET status='completed',completed_at=COALESCE(completed_at,NOW()),updated_at=NOW() WHERE id=? AND status='active'")->execute([$batch['id']]);
+        }
         try { $sequence=GiftProbabilityService::fixedSequence($analysis); }
         catch (\RuntimeException $e) { throw new SpinException('FIXED_BATCH_TOO_LARGE',$e->getMessage(),422); }
         $number = $this->pdo->prepare('SELECT COALESCE(MAX(batch_number),0)+1 FROM fixed_batches WHERE location_id=?'); $number->execute([$locationId]);
-        $snapshot=json_encode(['scale'=>$analysis['scale'],'guaranteed_gift_id'=>(int)$analysis['guaranteed']['gift_id'],'quotas'=>$analysis['quotas']],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR);
+        $defaultGiftId=(int)$analysis['guaranteed']['gift_id'];$giftQuotas=[$defaultGiftId=>(int)$analysis['base_units']];foreach($analysis['quotas']as$giftId=>$quota)$giftQuotas[(int)$giftId]=(int)$quota;ksort($giftQuotas);
+        $fingerprint=hash('sha256',json_encode(['guaranteed_gift_id'=>$defaultGiftId,'gift_quotas'=>$giftQuotas],JSON_THROW_ON_ERROR));
+        $snapshot=json_encode(['scale'=>$analysis['scale'],'guaranteed_gift_id'=>$defaultGiftId,'quotas'=>$analysis['quotas'],'gift_quotas'=>$giftQuotas,'configuration_fingerprint'=>$fingerprint],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR);
         $this->pdo->prepare("INSERT INTO fixed_batches (location_id,batch_number,configuration_version,batch_length,configuration_snapshot,status,created_at,updated_at) VALUES (?,?,?,?,?,'active',NOW(),NOW())")->execute([$locationId,(int)$number->fetchColumn(),(int)$this->settings->get('gift_probability_config_version',0),count($sequence),$snapshot]);
         $batchId=(int)$this->pdo->lastInsertId(); $insert=$this->pdo->prepare('INSERT INTO fixed_batch_positions (batch_id,position_number,outcome,gift_id,created_at) VALUES (?,?,?,?,NOW())');
-        foreach($sequence as $index=>$giftId) $insert->execute([$batchId,$index+1,$giftId===null?'base':'bonus',$giftId]);
-        $stmt->execute([$locationId]); return $stmt->fetch() ?: throw new SpinException('SERVER_ERROR','Impossible de créer le lot garanti.',500);
+        foreach($sequence as $index=>$giftId)$insert->execute([$batchId,$index+1,$giftId===null?'base':'bonus',$giftId===null?$defaultGiftId:$giftId]);
+        $position=$this->pdo->prepare("SELECT p.id position_id,p.gift_id,b.id batch_id,JSON_UNQUOTE(JSON_EXTRACT(b.configuration_snapshot,'$.guaranteed_gift_id')) base_gift_id FROM fixed_batches b JOIN fixed_batch_positions p ON p.batch_id=b.id WHERE b.id=? AND p.consumed_at IS NULL ORDER BY p.position_number LIMIT 1 FOR UPDATE");
+        $position->execute([$batchId]);return$position->fetch()?:throw new SpinException('SERVER_ERROR','Impossible de créer le lot garanti.',500);
+    }
+
+    private function assertFixedBatchIntegrity(array $batch): void
+    {
+        $stmt=$this->pdo->prepare('SELECT position_number,gift_id,outcome,spin_id,consumed_at FROM fixed_batch_positions WHERE batch_id=? ORDER BY position_number FOR UPDATE');$stmt->execute([$batch['id']]);$positions=$stmt->fetchAll();
+        $length=(int)$batch['batch_length'];
+        if($length<1||count($positions)!==$length)throw new SpinException('FIXED_BATCH_STATE_CONFLICT','Le lot actif est incomplet. Aucun résultat ne sera attribué avant vérification.',503);
+        foreach($positions as$index=>$position){
+            if((int)$position['position_number']!==$index+1||(($position['spin_id']===null)!==($position['consumed_at']===null)))throw new SpinException('FIXED_BATCH_STATE_CONFLICT','Le lot actif contient une position incohérente. Aucun résultat ne sera attribué avant vérification.',503);
+        }
+        $snapshot=json_decode((string)$batch['configuration_snapshot'],true);
+        if(!is_array($snapshot)||empty($snapshot['guaranteed_gift_id']))throw new SpinException('FIXED_BATCH_STATE_CONFLICT','L’instantané du lot actif est invalide. Aucun résultat ne sera attribué avant vérification.',503);
+        // Current snapshots record every gift quota explicitly. Snapshots from the
+        // immediately preceding implementation can be reconstructed from scale +
+        // special quotas. Only the oldest legacy snapshots lack enough metadata.
+        $snapshotQuotas=null;
+        if(isset($snapshot['gift_quotas'])&&is_array($snapshot['gift_quotas']))$snapshotQuotas=$snapshot['gift_quotas'];
+        elseif(isset($snapshot['scale'],$snapshot['quotas'])&&is_array($snapshot['quotas'])){$snapshotQuotas=[(int)$snapshot['guaranteed_gift_id']=>(int)$snapshot['scale']-array_sum(array_map('intval',$snapshot['quotas']))]+$snapshot['quotas'];}
+        if($snapshotQuotas!==null){
+            $actual=[];$baseId=(int)$snapshot['guaranteed_gift_id'];foreach($positions as$position){$giftId=$position['gift_id']===null?$baseId:(int)$position['gift_id'];$actual[$giftId]=($actual[$giftId]??0)+1;}ksort($actual);
+            $expected=[];foreach($snapshotQuotas as$giftId=>$quota)if((int)$quota>0)$expected[(int)$giftId]=(int)$quota;ksort($expected);
+            if($actual!==$expected||array_sum($expected)!==$length)throw new SpinException('FIXED_BATCH_STATE_CONFLICT','Les quotas persistés du lot actif sont incohérents. Aucun résultat ne sera attribué avant vérification.',503);
+        }
     }
 
     private function selectLegacyGift(string $date): array

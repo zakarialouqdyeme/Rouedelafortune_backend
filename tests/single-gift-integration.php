@@ -44,6 +44,7 @@ if (($argv[1] ?? '') === '--worker') {
             (string) Config::get('database.password'),
             [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION, PDO::ATTR_EMULATE_PREPARES=>false, PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC]
         );
+        $workerPdo->exec('SET time_zone=' . $workerPdo->quote((new DateTimeImmutable())->format('P')));
         $workerLocation=$workerPdo->prepare('SELECT id FROM locations WHERE web_link_code=?');$workerLocation->execute([(string)$argv[3]]);$workerLocationId=(int)$workerLocation->fetchColumn();$token=receiptToken($workerPdo,$workerLocationId,(string)$argv[4]);
         (new SpinService($workerPdo,new SettingService($workerPdo),new PhoneNormalizer()))->spin('Concurrent Test',(string)$argv[4],null,'127.0.0.1','single-gift-concurrency',null,(string)$argv[3],$token);
         fwrite(STDOUT,"success\n");
@@ -68,6 +69,7 @@ try {
         (string) Config::get('database.password'),
         [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION, PDO::ATTR_EMULATE_PREPARES=>false, PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC]
     );
+    $pdo->exec('SET time_zone=' . $pdo->quote((new DateTimeImmutable())->format('P')));
     $pdo->exec((string) file_get_contents(BASE_PATH . '/database/schema.sql'));
     $pdo->exec((string) file_get_contents(BASE_PATH . '/database/seed.sql'));
 

@@ -152,6 +152,7 @@ Réponse gagnante :
 | 422 | `LOCATION_REQUIRED` | Point de vente requis |
 | 503 | `PRIZE_CONFIGURATION_INCOMPLETE` | Références cadeaux invalides |
 | 503 | `CAMPAIGN_MAINTENANCE` | Réinitialisation/maintenance transactionnelle en cours |
+| 503 | `FIXED_BATCH_STATE_CONFLICT` | État de lot actif ambigu ou incohérent; aucun cadeau n'est attribué avant vérification |
 
 Les formats `0612345678`, `+212612345678`, `00212612345678` et `212612345678` représentent la même identité. Ne relancez pas automatiquement un spin après une réponse réseau ambiguë : contrôlez le téléphone et faites vérifier le résultat par l’opérateur.
 

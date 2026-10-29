@@ -46,19 +46,49 @@ final class GiftProbabilityService
     public function save(?int $locationId, array $input, bool $inherit = false): array
     {
         if ($locationId !== null && $inherit) {
-            $this->pdo->prepare('DELETE FROM gift_probability_rules WHERE location_id=?')->execute([$locationId]);
-            $this->pdo->prepare('UPDATE locations SET probability_rules_override=0,updated_at=NOW() WHERE id=?')->execute([$locationId]);
-            $analysis=self::analyse($this->effectiveRules(null),(int)$this->settings->get('fixed_max_batch_size',self::DEFAULT_MAX_BATCH));$version=(int)$this->settings->get('gift_probability_config_version',0)+1;$this->settings->save(['gift_probability_config_version'=>(string)$version]);return$analysis+['version'=>$version];
+            $stmt=$this->pdo->prepare('SELECT probability_rules_override,(SELECT COUNT(*) FROM gift_probability_rules WHERE location_id=?) rule_count FROM locations WHERE id=? FOR UPDATE');
+            $stmt->execute([$locationId,$locationId]);$state=$stmt->fetch();
+            if(!$state)throw new \RuntimeException('Point de vente introuvable.');
+            $changed=(bool)$state['probability_rules_override']||(int)$state['rule_count']>0;
+            if($changed){
+                $this->pdo->prepare('DELETE FROM gift_probability_rules WHERE location_id=?')->execute([$locationId]);
+                $this->pdo->prepare('UPDATE locations SET probability_rules_override=0,updated_at=NOW() WHERE id=?')->execute([$locationId]);
+            }
+            $analysis=self::analyse($this->effectiveRules(null),(int)$this->settings->get('fixed_max_batch_size',self::DEFAULT_MAX_BATCH));
+            $version=$changed?$this->nextConfigurationVersion():(int)$this->settings->get('gift_probability_config_version',0);
+            return$analysis+['version'=>$version,'changed'=>$changed];
         }
         $gifts=$this->pdo->query('SELECT id,is_no_prize,active FROM gifts WHERE deleted_at IS NULL ORDER BY id')->fetchAll();$rules=[];
         foreach($gifts as$gift){$id=(int)$gift['id'];$row=(array)($input[$id]??[]);$role=in_array($row['role']??'', ['guaranteed','bonus','disabled'],true)?$row['role']:'disabled';$active=isset($row['active'])&&$role!=='disabled';$numerator=0;$denominator=1;if($role==='bonus'){$numerator=filter_var($row['numerator']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>0,'max_range'=>self::MAX_VALUE]]);$denominator=filter_var($row['denominator']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1,'max_range'=>self::MAX_VALUE]]);if($numerator===false||$denominator===false||$numerator>$denominator)throw new \RuntimeException('Chaque cadeau spécial doit avoir des valeurs entières sûres, avec gagnants ≤ participations.');}if((bool)$gift['is_no_prize']&&$role!=='disabled')throw new \RuntimeException('Un résultat « sans gain » ne peut pas être utilisé dans la campagne à cadeau systématique.');if($active&&!(bool)$gift['active'])throw new \RuntimeException('Un cadeau désactivé dans le catalogue ne peut pas être actif dans la campagne.');$rules[]=['gift_id'=>$id,'campaign_role'=>$role,'numerator'=>(int)$numerator,'denominator'=>(int)$denominator,'active'=>$active?1:0];}
         $analysis=self::analyse($rules,(int)$this->settings->get('fixed_max_batch_size',self::DEFAULT_MAX_BATCH));
-        $delete=$this->pdo->prepare($locationId===null?'DELETE FROM gift_probability_rules WHERE location_id IS NULL':'DELETE FROM gift_probability_rules WHERE location_id=?');$delete->execute($locationId===null?[]:[$locationId]);
-        $insert=$this->pdo->prepare('INSERT INTO gift_probability_rules (location_id,gift_id,campaign_role,numerator,denominator,active,created_at,updated_at) VALUES (?,?,?,?,?,?,NOW(),NOW())');
-        foreach($rules as$rule)$insert->execute([$locationId,$rule['gift_id'],$rule['campaign_role'],$rule['numerator'],$rule['denominator'],$rule['active']]);
-        if($locationId!==null)$this->pdo->prepare('UPDATE locations SET probability_rules_override=1,updated_at=NOW() WHERE id=?')->execute([$locationId]);
-        $version=(int)$this->settings->get('gift_probability_config_version',0)+1;$values=['gift_probability_config_version'=>(string)$version];if($locationId===null)$values['prize_system_configured']='1';$this->settings->save($values);
-        return $analysis+['version'=>$version];
+        $existing=$this->storedRules($locationId);$changed=$existing!==$rules;
+        if($locationId!==null){$override=$this->locationUsesOverride($locationId);$changed=$changed||!$override;}
+        if($locationId===null&&!$this->settings->bool('prize_system_configured',false))$changed=true;
+        if($changed){
+            $delete=$this->pdo->prepare($locationId===null?'DELETE FROM gift_probability_rules WHERE location_id IS NULL':'DELETE FROM gift_probability_rules WHERE location_id=?');$delete->execute($locationId===null?[]:[$locationId]);
+            $insert=$this->pdo->prepare('INSERT INTO gift_probability_rules (location_id,gift_id,campaign_role,numerator,denominator,active,created_at,updated_at) VALUES (?,?,?,?,?,?,NOW(),NOW())');
+            foreach($rules as$rule)$insert->execute([$locationId,$rule['gift_id'],$rule['campaign_role'],$rule['numerator'],$rule['denominator'],$rule['active']]);
+            if($locationId!==null)$this->pdo->prepare('UPDATE locations SET probability_rules_override=1,updated_at=NOW() WHERE id=?')->execute([$locationId]);
+            if($locationId===null)$this->settings->save(['prize_system_configured'=>'1']);
+        }
+        $version=$changed?$this->nextConfigurationVersion():(int)$this->settings->get('gift_probability_config_version',0);
+        return $analysis+['version'=>$version,'changed'=>$changed];
+    }
+
+    private function storedRules(?int $locationId): array
+    {
+        $sql='SELECT gift_id,campaign_role,numerator,denominator,active FROM gift_probability_rules WHERE '.($locationId===null?'location_id IS NULL':'location_id=?').' ORDER BY gift_id';
+        $stmt=$this->pdo->prepare($sql);$stmt->execute($locationId===null?[]:[$locationId]);
+        return array_map(static fn(array$row):array=>['gift_id'=>(int)$row['gift_id'],'campaign_role'=>(string)$row['campaign_role'],'numerator'=>(int)$row['numerator'],'denominator'=>(int)$row['denominator'],'active'=>(int)$row['active']],$stmt->fetchAll());
+    }
+
+    private function nextConfigurationVersion(): int
+    {
+        $stmt=$this->pdo->prepare("INSERT INTO settings (setting_key,setting_value,updated_at) VALUES ('gift_probability_config_version','1',NOW()) ON DUPLICATE KEY UPDATE setting_value=CAST(setting_value AS UNSIGNED)+1,updated_at=NOW()");
+        $stmt->execute();
+        $version=(int)$this->pdo->query("SELECT setting_value FROM settings WHERE setting_key='gift_probability_config_version'")->fetchColumn();
+        $this->settings->clearCache();
+        return $version;
     }
 
     public static function analyse(array $rules, int $fixedMaximum = self::DEFAULT_MAX_BATCH): array
