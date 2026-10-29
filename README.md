@@ -60,6 +60,8 @@ En mode **Répartition exacte par lot**, une modification effective des probabil
 
 Un ancien lot dont les quotas persistés sont incohérents peut être clôturé manuellement si toutes les positions et leurs relations avec les tours, cadeaux, gagnants et points de vente sont vérifiables. Le super-administrateur doit saisir `CLOTURER LE LOT INCOHERENT`; le lot est marqué `cancelled` sans réécrire ses positions ni ses résultats. Les lots incomplets, les relations historiques ambiguës et les situations avec plusieurs lots actifs restent bloqués pour réparation contrôlée.
 
+Lorsqu’une modification effective est enregistrée dans **Configuration des gains**, ces mêmes lots anciens récupérables peuvent être clôturés dans la transaction de sauvegarde après confirmation dans la fenêtre **Lot incohérent détecté**. Une sauvegarde identique ne les clôture pas. Pour une configuration globale, tous les points de vente héritiers concernés sont revalidés et traités atomiquement; la moindre ambiguïté annule toute la sauvegarde.
+
 ## Concurrency and business integrity
 
 `participations.active_phone` is a stored generated column that is populated only for `reserved` and `completed` records. Its unique index makes simultaneous equivalent-phone reservations mutually exclusive while allowing a cancelled historical record to remain after an explicit admin reset.
