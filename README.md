@@ -56,6 +56,8 @@ La page **Participants** propose un export global protégé par session et CSRF.
 
 La page **Stock journalier** contient aussi **Stock global journalier**. L’aperçu obligatoire montre chaque allocation avant confirmation. **Définir** conserve les quantités déjà distribuées (`nouveau restant = nouvel initial − distribué`) et **Ajouter** augmente l’initial et le restant du même montant. Le mode prudent ne touche pas les lignes existantes; leur remplacement doit être choisi explicitement. Seuls les cadeaux et points de vente actifs sont ciblés, les jours passés sont bloqués dans l’outil global, et chaque point de vente garde sa propre ligne de stock.
 
+En mode **Répartition exacte par lot**, une modification effective des probabilités, de l’activation d’un cadeau ou du stock du jour clôt automatiquement le lot actif des seuls points de vente concernés. Les positions consommées, gagnants et déductions de stock restent inchangés; le prochain tour crée le nouveau lot à zéro. Une sauvegarde identique ou une modification de stock future conserve le lot courant. La réinitialisation manuelle réservée au super-administrateur reste disponible dans **Configuration des gains**.
+
 ## Concurrency and business integrity
 
 `participations.active_phone` is a stored generated column that is populated only for `reserved` and `completed` records. Its unique index makes simultaneous equivalent-phone reservations mutually exclusive while allowing a cancelled historical record to remain after an explicit admin reset.

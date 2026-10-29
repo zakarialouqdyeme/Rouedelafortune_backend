@@ -112,7 +112,7 @@ final class AdminController
                     flash('error', $e instanceof \RuntimeException ? $e->getMessage() : 'Impossible de supprimer ce cadeau.');
                 }
             } else {
-                try{$this->pdo->beginTransaction();CampaignLockService::acquire($this->pdo);$stmt=$this->pdo->prepare('UPDATE gifts SET active = NOT active, updated_at = NOW() WHERE id = ? AND deleted_at IS NULL');$stmt->execute([$id]);if($stmt->rowCount()!==1)throw new \RuntimeException('Cadeau introuvable.');$this->audit->log('gift_toggled','gift',$id);$this->pdo->commit();flash('success','Statut du cadeau mis à jour.');}catch(Throwable$e){if($this->pdo->inTransaction())$this->pdo->rollBack();flash('error',$e instanceof \RuntimeException?$e->getMessage():'Impossible de modifier le cadeau.');}
+                try{$this->pdo->beginTransaction();CampaignLockService::acquire($this->pdo);$before=$this->fixedConfigurationFingerprints();$stmt=$this->pdo->prepare('UPDATE gifts SET active = NOT active, updated_at = NOW() WHERE id = ? AND deleted_at IS NULL');$stmt->execute([$id]);if($stmt->rowCount()!==1)throw new \RuntimeException('Cadeau introuvable.');$resets=$this->resetChangedFixedBatches($before,'gift_activation_change');$this->audit->log('gift_toggled','gift',$id,['affected_locations'=>$resets['changed'],'automatically_reset_locations'=>$resets['reset']]);$this->pdo->commit();flash('success',$resets['changed']?'Statut du cadeau mis à jour. Les lots concernés ont été réinitialisés automatiquement.':'Statut du cadeau mis à jour.');}catch(Throwable$e){if($this->pdo->inTransaction())$this->pdo->rollBack();flash('error',$e instanceof \RuntimeException?$e->getMessage():'Impossible de modifier le cadeau.');}
             }
             redirect('/admin/gifts');
         }
@@ -129,7 +129,7 @@ final class AdminController
     {
         AdminMiddleware::requireManager();$settings=new SettingService($this->pdo);$service=new \App\Services\GiftProbabilityService($this->pdo,$settings);$locationId=isset($_GET['location_id'])?(int)$_GET['location_id']:(isset($_POST['location_id'])?(int)$_POST['location_id']:null);if($locationId===0)$locationId=null;
         if($locationId!==null){$check=$this->pdo->prepare('SELECT 1 FROM locations WHERE id=? AND deleted_at IS NULL');$check->execute([$locationId]);if(!$check->fetchColumn()){http_response_code(404);exit('Point de vente introuvable.');}}
-        if($_SERVER['REQUEST_METHOD']==='POST'){$this->csrf();$inherit=$locationId!==null&&isset($_POST['inherit']);$this->pdo->beginTransaction();try{CampaignLockService::acquire($this->pdo);if($locationId!==null){$locationLock=$this->pdo->prepare('SELECT id FROM locations WHERE id=? FOR UPDATE');$locationLock->execute([$locationId]);}$analysis=$service->save($locationId,(array)($_POST['rules']??[]),$inherit);$mode=(string)$settings->get('campaign_prize_mode',PrizeDistributionService::RANDOM);if($locationId!==null){$stmt=$this->pdo->prepare('SELECT distribution_mode_override FROM locations WHERE id=?');$stmt->execute([$locationId]);$mode=$stmt->fetchColumn()?:$mode;}elseif($mode!==PrizeDistributionService::FIXED){$fixedOverrides=(int)$this->pdo->query("SELECT COUNT(*) FROM locations WHERE probability_rules_override=0 AND distribution_mode_override='fixed_quota'")->fetchColumn();if($fixedOverrides>0)$mode=PrizeDistributionService::FIXED;}if($mode===PrizeDistributionService::FIXED&&!$analysis['fixed_batch_allowed'])throw new \RuntimeException('Cette configuration dépasse la taille maximale du lot exact. Utilisez le mode aléatoire ou modifiez les dénominateurs.');$this->audit->log('gift_probabilities_updated','probability_configuration',$locationId,['scope'=>$locationId?'location':'global','inherit'=>$inherit,'version'=>$analysis['version']??null,'changed'=>$analysis['changed']??true]);$this->pdo->commit();flash('success',$inherit?'Le point de vente utilise désormais la configuration globale.':'Configuration des gains enregistrée. Les lots déjà commencés restent inchangés.');}catch(Throwable $e){if($this->pdo->inTransaction())$this->pdo->rollBack();flash('error',$e instanceof \RuntimeException?$e->getMessage():'Impossible d’enregistrer la configuration.');}redirect('/admin/probabilities'.($locationId?'?location_id='.$locationId:''));}
+        if($_SERVER['REQUEST_METHOD']==='POST'){$this->csrf();$inherit=$locationId!==null&&isset($_POST['inherit']);$this->pdo->beginTransaction();try{CampaignLockService::acquire($this->pdo);if($locationId!==null){$locationLock=$this->pdo->prepare('SELECT id FROM locations WHERE id=? FOR UPDATE');$locationLock->execute([$locationId]);}$before=$this->fixedConfigurationFingerprints($locationId,$locationId===null);$analysis=$service->save($locationId,(array)($_POST['rules']??[]),$inherit);$mode=(string)$settings->get('campaign_prize_mode',PrizeDistributionService::RANDOM);if($locationId!==null){$stmt=$this->pdo->prepare('SELECT distribution_mode_override FROM locations WHERE id=?');$stmt->execute([$locationId]);$mode=$stmt->fetchColumn()?:$mode;}elseif($mode!==PrizeDistributionService::FIXED){$fixedOverrides=(int)$this->pdo->query("SELECT COUNT(*) FROM locations WHERE probability_rules_override=0 AND distribution_mode_override='fixed_quota'")->fetchColumn();if($fixedOverrides>0)$mode=PrizeDistributionService::FIXED;}if($mode===PrizeDistributionService::FIXED&&!$analysis['fixed_batch_allowed'])throw new \RuntimeException('Cette configuration dépasse la taille maximale du lot exact. Utilisez le mode aléatoire ou modifiez les dénominateurs.');$resets=$this->resetChangedFixedBatches($before,'winning_configuration_change');$this->audit->log('gift_probabilities_updated','probability_configuration',$locationId,['scope'=>$locationId?'location':'global','inherit'=>$inherit,'version'=>$analysis['version']??null,'changed'=>$analysis['changed']??true,'affected_locations'=>$resets['changed'],'automatically_reset_locations'=>$resets['reset']]);$this->pdo->commit();if(!($analysis['changed']??false))flash('success','Aucune modification détectée. Le lot actuel a été conservé.');elseif($resets['changed'])flash('success','Configuration enregistrée. Le lot de tirage a été réinitialisé automatiquement.');else flash('success',$inherit?'Le point de vente utilise désormais la configuration globale. Le lot actuel a été conservé.':'Configuration des gains enregistrée. Le lot actuel a été conservé.');}catch(Throwable $e){if($this->pdo->inTransaction())$this->pdo->rollBack();flash('error',$e instanceof \RuntimeException?$e->getMessage():'Impossible d’enregistrer la configuration.');}redirect('/admin/probabilities'.($locationId?'?location_id='.$locationId:''));}
         $locations=$this->pdo->query('SELECT id,name FROM locations WHERE deleted_at IS NULL ORDER BY name')->fetchAll();$usesOverride=$locationId!==null?$service->locationUsesOverride($locationId):true;$activeMode=(string)$settings->get('campaign_prize_mode',PrizeDistributionService::RANDOM);if($locationId!==null){$modeStmt=$this->pdo->prepare('SELECT distribution_mode_override FROM locations WHERE id=?');$modeStmt->execute([$locationId]);$activeMode=$modeStmt->fetchColumn()?:$activeMode;}$rules=$service->editableRules($locationId!==null&&$usesOverride?$locationId:null);$stockSql='SELECT gift_id,SUM(remaining_stock) remaining FROM gift_daily_stock WHERE stock_date=CURRENT_DATE'.($locationId!==null?' AND location_id=?':' AND location_id IS NOT NULL').' GROUP BY gift_id';$stockStmt=$this->pdo->prepare($stockSql);$stockStmt->execute($locationId!==null?[$locationId]:[]);$stocks=[];foreach($stockStmt->fetchAll()as$stock)$stocks[(int)$stock['gift_id']] = (int)$stock['remaining'];foreach($rules as&$rule)$rule['stock_remaining']=$stocks[(int)$rule['gift_id']]??0;unset($rule);$analysis=null;try{$analysis=\App\Services\GiftProbabilityService::analyse(array_map(static fn(array$r):array=>['gift_id'=>$r['gift_id'],'campaign_role'=>$r['campaign_role'],'numerator'=>$r['numerator'],'denominator'=>$r['denominator'],'active'=>$r['active']],$rules),(int)$settings->get('fixed_max_batch_size',10000));}catch(\RuntimeException){}
         $batchState=null;$batchStateError=null;$outdatedLocations=[];$batchService=new FixedBatchService($this->pdo,$settings,$this->audit);
         if($locationId!==null){try{$batchState=$batchService->state($locationId);}catch(\RuntimeException$e){$batchStateError=$e->getMessage();}}
@@ -175,6 +175,7 @@ final class AdminController
                 try {
                     $this->pdo->beginTransaction();
                     CampaignLockService::acquire($this->pdo);
+                    $before=$this->fixedConfigurationFingerprints();
                     if ($id) {
                         $this->pdo->prepare('UPDATE gifts SET name=?,description=?,image_path=?,active=?,display_order=?,updated_at=NOW() WHERE id=?')->execute([...$values,$id]);
                         $action = 'gift_updated';
@@ -183,7 +184,8 @@ final class AdminController
                         $id = (int) $this->pdo->lastInsertId();
                         $action = 'gift_created';
                     }
-                    $this->audit->log($action, 'gift', $id);
+                    $resets=$this->resetChangedFixedBatches($before,'gift_activation_change');
+                    $this->audit->log($action, 'gift', $id,['affected_locations'=>$resets['changed'],'automatically_reset_locations'=>$resets['reset']]);
                     $this->pdo->commit();
                 } catch (Throwable $e) {
                     if ($this->pdo->inTransaction()) {
@@ -193,7 +195,7 @@ final class AdminController
                         (new UploadService())->deleteManagedImage($uploadedImagePath, 'gifts');
                     }
                     Logger::error('Gift save failed', $e, ['gift_id' => $id ?: null]);
-                    $errors[] = 'Impossible d’enregistrer le cadeau.';
+                    $errors[] = $e instanceof \RuntimeException ? $e->getMessage() : 'Impossible d’enregistrer le cadeau.';
                 }
                 if (!$errors) {
                     if ($uploadedImagePath !== null && $oldImagePath && $oldImagePath !== $uploadedImagePath) {
@@ -233,26 +235,28 @@ final class AdminController
                     if(($_POST['global_action']??'preview')==='apply'){
                         if(($_POST['confirmation']??'')!=='APPLIQUER')throw new \RuntimeException('La confirmation APPLIQUER est requise.');
                         $applied=$service->apply($globalInput['global_date'],$targetIds,$globalInput['global_stock'],$globalInput['operation'],$globalInput['existing_policy']);
-                        flash('success',number_format((int)$applied['applied_count'],0,',',' ').' lignes de stock ont été mises à jour sans réinitialiser les quantités distribuées.');redirect('/admin/stock?date='.$applied['date'].'&location_id='.$locationId);
+                        if((int)$applied['applied_count']===0)flash('success','Aucune modification détectée. Le lot actuel a été conservé.');elseif($applied['reset_location_ids'])flash('success','Stock enregistré. Le lot de tirage a été réinitialisé pour '.count($applied['reset_location_ids']).' point(s) de vente.');else flash('success',number_format((int)$applied['applied_count'],0,',',' ').' lignes de stock ont été mises à jour sans modifier les quantités déjà distribuées.');redirect('/admin/stock?date='.$applied['date'].'&location_id='.$locationId);
                     }
                     $globalPreview=$service->preview($globalInput['global_date'],$targetIds,$globalInput['global_stock'],$globalInput['operation'],$globalInput['existing_policy']);
                 }catch(Throwable$e){flash('error',$e instanceof \RuntimeException?$e->getMessage():'Impossible de préparer le stock global.');}
             }else{
                 $this->pdo->beginTransaction();
                 try {
+                    CampaignLockService::acquire($this->pdo);
                     (new LocationService($this->pdo, new SettingService($this->pdo)))->resolveId($locationId, true);
                     $find = $this->pdo->prepare('SELECT initial_stock,remaining_stock FROM gift_daily_stock WHERE location_id=? AND gift_id=? AND stock_date=? FOR UPDATE');
                     $insert = $this->pdo->prepare('INSERT INTO gift_daily_stock (location_id,gift_id,stock_date,initial_stock,remaining_stock,created_at,updated_at) VALUES (?,?,?,?,?,NOW(),NOW())');
                     $update = $this->pdo->prepare('UPDATE gift_daily_stock SET initial_stock=?,remaining_stock=?,updated_at=NOW() WHERE location_id=? AND gift_id=? AND stock_date=?');
-                    foreach ((array) ($_POST['stock'] ?? []) as $giftId => $raw) {
+                    $changes=[];foreach ((array) ($_POST['stock'] ?? []) as $giftId => $raw) {
                         $newInitial = filter_var($raw, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
                         if ($newInitial === false) throw new \RuntimeException('Les stocks doivent être des entiers positifs.');
                         $find->execute([$locationId,(int)$giftId,$date]); $row=$find->fetch();
-                        if ($row) {$distributed=(int)$row['initial_stock']-(int)$row['remaining_stock'];if ($newInitial < $distributed) throw new \RuntimeException("Le stock ne peut pas être inférieur aux {$distributed} cadeaux déjà distribués.");$update->execute([$newInitial,$newInitial-$distributed,$locationId,(int)$giftId,$date]);}
-                        else $insert->execute([$locationId,(int)$giftId,$date,$newInitial,$newInitial]);
+                        if ($row) {$distributed=(int)$row['initial_stock']-(int)$row['remaining_stock'];if ($newInitial < $distributed) throw new \RuntimeException("Le stock ne peut pas être inférieur aux {$distributed} cadeaux déjà distribués.");$newRemaining=$newInitial-$distributed;if($newInitial===(int)$row['initial_stock']&&$newRemaining===(int)$row['remaining_stock'])continue;$update->execute([$newInitial,$newRemaining,$locationId,(int)$giftId,$date]);$changes[]=['gift_id'=>(int)$giftId,'previous_initial'=>(int)$row['initial_stock'],'previous_remaining'=>(int)$row['remaining_stock'],'new_initial'=>$newInitial,'new_remaining'=>$newRemaining];}
+                        elseif($newInitial>0){$insert->execute([$locationId,(int)$giftId,$date,$newInitial,$newInitial]);$changes[]=['gift_id'=>(int)$giftId,'previous_initial'=>0,'previous_remaining'=>0,'new_initial'=>$newInitial,'new_remaining'=>$newInitial];}
                     }
-                    $this->audit->log('stock_updated','stock',null,['date'=>$date,'location_id'=>$locationId]); $this->pdo->commit();
-                    flash('success','Stock mis à jour en conservant les quantités déjà distribuées.'); redirect('/admin/stock?date='.$date.'&location_id='.$locationId);
+                    $reset=false;$today=(string)$this->pdo->query('SELECT CURRENT_DATE')->fetchColumn();if($changes&&$date===$today)$reset=(new FixedBatchService($this->pdo,new SettingService($this->pdo),$this->audit))->resetInTransaction($locationId,'current_day_location_stock_change')['reset'];
+                    $this->audit->log('stock_updated','stock',null,['date'=>$date,'location_id'=>$locationId,'changes'=>$changes,'batch_automatically_reset'=>$reset]); $this->pdo->commit();
+                    if(!$changes)flash('success','Aucune modification détectée. Le lot actuel a été conservé.');elseif($date===$today)flash('success','Stock enregistré. Le lot de tirage a été réinitialisé pour ce point de vente.');else flash('success','Stock enregistré. Le lot actuel a été conservé car la date modifiée est future.');redirect('/admin/stock?date='.$date.'&location_id='.$locationId);
                 } catch (Throwable $e) { if($this->pdo->inTransaction())$this->pdo->rollBack(); flash('error',$e instanceof \RuntimeException?$e->getMessage():'Impossible de mettre à jour le stock.'); }
             }
         }
@@ -548,6 +552,25 @@ final class AdminController
     private function slugExists(string $slug): bool
     {
         $stmt=$this->pdo->prepare('SELECT 1 FROM locations WHERE slug=?');$stmt->execute([$slug]);return(bool)$stmt->fetchColumn();
+    }
+
+    /** @return array<int,string> Effective fixed-quota fingerprints keyed by location. */
+    private function fixedConfigurationFingerprints(?int $locationId=null,bool $globalInheritorsOnly=false): array
+    {
+        $settings=new SettingService($this->pdo);$globalMode=(string)$settings->get('campaign_prize_mode',PrizeDistributionService::RANDOM);
+        $sql='SELECT id,distribution_mode_override,probability_rules_override FROM locations WHERE deleted_at IS NULL';$args=[];
+        if($locationId!==null){$sql.=' AND id=?';$args[]=$locationId;}elseif($globalInheritorsOnly)$sql.=' AND probability_rules_override=0';
+        $sql.=' ORDER BY id';$stmt=$this->pdo->prepare($sql);$stmt->execute($args);$probabilities=new \App\Services\GiftProbabilityService($this->pdo,$settings);$fingerprints=[];
+        foreach($stmt->fetchAll()as$location){$mode=(string)($location['distribution_mode_override']?:$globalMode);if($mode!==PrizeDistributionService::FIXED)continue;$configuration=$probabilities->effectiveConfiguration((int)$location['id']);$fingerprints[(int)$location['id']]=$configuration['fingerprint'];}
+        return$fingerprints;
+    }
+
+    /** @param array<int,string> $before @return array{changed:array<int>,reset:array<int>} */
+    private function resetChangedFixedBatches(array $before,string $reason): array
+    {
+        if(!$before)return['changed'=>[],'reset'=>[]];$settings=new SettingService($this->pdo);$probabilities=new \App\Services\GiftProbabilityService($this->pdo,$settings);$batchService=new FixedBatchService($this->pdo,$settings,$this->audit);$changed=[];$reset=[];
+        foreach($before as$locationId=>$fingerprint){$current=$probabilities->effectiveConfiguration((int)$locationId);if(hash_equals($fingerprint,$current['fingerprint']))continue;$changed[]=(int)$locationId;$result=$batchService->resetInTransaction((int)$locationId,$reason);if($result['reset'])$reset[]=(int)$locationId;}
+        return['changed'=>$changed,'reset'=>$reset];
     }
 
     private function csrf(): void
