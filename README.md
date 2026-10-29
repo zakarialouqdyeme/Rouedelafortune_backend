@@ -58,6 +58,8 @@ La page **Stock journalier** contient aussi **Stock global journalier**. L’ape
 
 En mode **Répartition exacte par lot**, une modification effective des probabilités, de l’activation d’un cadeau ou du stock du jour clôt automatiquement le lot actif des seuls points de vente concernés. Les positions consommées, gagnants et déductions de stock restent inchangés; le prochain tour crée le nouveau lot à zéro. Une sauvegarde identique ou une modification de stock future conserve le lot courant. La réinitialisation manuelle réservée au super-administrateur reste disponible dans **Configuration des gains**.
 
+Un ancien lot dont les quotas persistés sont incohérents peut être clôturé manuellement si toutes les positions et leurs relations avec les tours, cadeaux, gagnants et points de vente sont vérifiables. Le super-administrateur doit saisir `CLOTURER LE LOT INCOHERENT`; le lot est marqué `cancelled` sans réécrire ses positions ni ses résultats. Les lots incomplets, les relations historiques ambiguës et les situations avec plusieurs lots actifs restent bloqués pour réparation contrôlée.
+
 ## Concurrency and business integrity
 
 `participations.active_phone` is a stored generated column that is populated only for `reserved` and `completed` records. Its unique index makes simultaneous equivalent-phone reservations mutually exclusive while allowing a cancelled historical record to remain after an explicit admin reset.
