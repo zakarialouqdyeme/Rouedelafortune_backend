@@ -146,7 +146,7 @@ final class SpinService
         if (!in_array($mode, [PrizeDistributionService::RANDOM, PrizeDistributionService::FIXED], true)) $mode = PrizeDistributionService::RANDOM;
         $selectedGiftId = GiftProbabilityService::draw($analysis); $fixed = [];
         if ($mode === PrizeDistributionService::FIXED) {
-            $fixed = $this->nextFixedPosition((int) $location['id'], $analysis,$configuration['fingerprint']); $selectedGiftId = $fixed['gift_id'] !== null ? (int) $fixed['gift_id'] : null;
+            $fixed = $this->nextFixedPosition((int) $location['id'], $analysis,$configuration['fingerprint'],$date); $selectedGiftId = $fixed['gift_id'] !== null ? (int) $fixed['gift_id'] : null;
             if (!empty($fixed['base_gift_id']) && (int)$fixed['base_gift_id'] !== (int)$default['gift_id']) $default=$this->physicalGift((int)$fixed['base_gift_id']);
         }
         if($selectedGiftId!==null&&!in_array($selectedGiftId,$configuration['enabled_gift_ids'],true)){
@@ -185,7 +185,7 @@ final class SpinService
         $stmt=$this->pdo->prepare('SELECT id,id gift_id,name,image_path FROM gifts WHERE id=? AND active=1 AND is_no_prize=0 AND deleted_at IS NULL');$stmt->execute([$giftId]);$gift=$stmt->fetch();if(!$gift)throw new SpinException('PRIZE_CONFIGURATION_INCOMPLETE','Un cadeau figé dans le lot n’existe plus.',503);return$gift;
     }
 
-    private function nextFixedPosition(int $locationId,array $analysis,string$currentFingerprint): array
+    private function nextFixedPosition(int $locationId,array $analysis,string$currentFingerprint,string$date): array
     {
         $batches=$this->pdo->prepare("SELECT id,batch_number,batch_length,configuration_snapshot FROM fixed_batches WHERE location_id=? AND status='active' ORDER BY batch_number,id FOR UPDATE");
         $batches->execute([$locationId]);$active=$batches->fetchAll();
@@ -198,6 +198,7 @@ final class SpinService
             $position->execute([$batch['id']]);$row=$position->fetch();if($row)return$row;
             $this->pdo->prepare("UPDATE fixed_batches SET status='completed',completed_at=COALESCE(completed_at,NOW()),updated_at=NOW() WHERE id=? AND status='active'")->execute([$batch['id']]);
         }
+        $this->assertNewBatchStockCapacity($locationId,$date,$analysis);
         try { $sequence=GiftProbabilityService::fixedSequence($analysis); }
         catch (\RuntimeException $e) { throw new SpinException('FIXED_BATCH_TOO_LARGE',$e->getMessage(),422); }
         $number = $this->pdo->prepare('SELECT COALESCE(MAX(batch_number),0)+1 FROM fixed_batches WHERE location_id=?'); $number->execute([$locationId]);
@@ -209,6 +210,13 @@ final class SpinService
         foreach($sequence as $index=>$giftId)$insert->execute([$batchId,$index+1,$giftId===null?'base':'bonus',$giftId===null?$defaultGiftId:$giftId]);
         $position=$this->pdo->prepare("SELECT p.id position_id,p.gift_id,b.id batch_id,JSON_UNQUOTE(JSON_EXTRACT(b.configuration_snapshot,'$.guaranteed_gift_id')) base_gift_id FROM fixed_batches b JOIN fixed_batch_positions p ON p.batch_id=b.id WHERE b.id=? AND p.consumed_at IS NULL ORDER BY p.position_number LIMIT 1 FOR UPDATE");
         $position->execute([$batchId]);return$position->fetch()?:throw new SpinException('SERVER_ERROR','Impossible de créer le lot garanti.',500);
+    }
+
+    private function assertNewBatchStockCapacity(int $locationId,string $date,array $analysis): void
+    {
+        $required=[(int)$analysis['guaranteed']['gift_id']=>(int)$analysis['base_units']];foreach($analysis['quotas']as$giftId=>$quota)if((int)$quota>0)$required[(int)$giftId]=(int)$quota;ksort($required);
+        $stmt=$this->pdo->prepare('SELECT s.remaining_stock,g.name FROM gifts g LEFT JOIN gift_daily_stock s ON s.gift_id=g.id AND s.location_id=? AND s.stock_date=? WHERE g.id=? FOR UPDATE');
+        foreach($required as$giftId=>$quantity){$stmt->execute([$locationId,$date,$giftId]);$stock=$stmt->fetch();if(!$stock||(int)($stock['remaining_stock']??0)<$quantity)throw new SpinException('INVENTORY_UNAVAILABLE','Le stock de '.($stock['name']??'ce cadeau').' ne permet pas de démarrer un nouveau lot garanti.',409);}
     }
 
     private function assertFixedBatchIntegrity(array $batch): void
