@@ -32,18 +32,8 @@ final class SpinService
             $this->ensurePhoneEligible($phone);
             $receipts=new ReceiptService($this->pdo,$this->settings,$this->phones);
             $receipt=$receipts->lockForClaim((string)$receiptToken,$phone,(int)$location['id'],$deviceUuid);
-            try {
-                $selection = $this->settings->bool('prize_system_configured', false)
-                    ? $this->selectCampaignAwards($location, date('Y-m-d')) : $this->selectLegacyGift(date('Y-m-d'));
-            } catch (SpinException $e) {
-                // A newly generated fixed batch must survive an unavailable allocated
-                // gift so that the same position remains blocked until replenishment.
-                // No participant, eligibility, spin, award, or stock mutation exists yet.
-                if ($e->errorCode === 'INVENTORY_UNAVAILABLE' && $this->pdo->inTransaction()) {
-                    $this->pdo->commit();
-                }
-                throw $e;
-            }
+            $selection = $this->settings->bool('prize_system_configured', false)
+                ? $this->selectCampaignAwards($location, date('Y-m-d')) : $this->selectLegacyGift(date('Y-m-d'));
             $deviceId = $this->resolveDevice($deviceUuid);
             $participantId = $this->upsertParticipant($fullName, $phoneOriginal, $phone);
             $participationId = $this->reserveParticipation($participantId, $phone, $deviceId, $location ? (int) $location['id'] : null);
@@ -194,23 +184,24 @@ final class SpinService
         $batches=$this->pdo->prepare("SELECT id,batch_number,batch_length,configuration_snapshot FROM fixed_batches WHERE location_id=? AND status='active' ORDER BY batch_number,id FOR UPDATE");
         $batches->execute([$locationId]);$active=$batches->fetchAll();
         if(count($active)>1)throw new SpinException('FIXED_BATCH_STATE_CONFLICT','Plusieurs lots actifs existent pour ce point de vente. Aucun résultat ne sera attribué avant vérification.',503);
+        $defaultGiftId=(int)$analysis['guaranteed']['gift_id'];$configuredQuotas=[$defaultGiftId=>(int)$analysis['base_units']];foreach($analysis['quotas']as$giftId=>$quota)if((int)$quota>0)$configuredQuotas[(int)$giftId]=(int)$quota;ksort($configuredQuotas);$planner=new FixedBatchInventoryService($this->pdo);$plan=null;
         if($active){
             $batch=$active[0];$this->assertFixedBatchIntegrity($batch);
             $snapshot=json_decode((string)$batch['configuration_snapshot'],true);$batchFingerprint=is_array($snapshot)?GiftProbabilityService::snapshotFingerprint($snapshot):null;
             if($batchFingerprint===null||!hash_equals($currentFingerprint,$batchFingerprint))throw new SpinException('FIXED_BATCH_RESET_REQUIRED','Les cadeaux de ce point de vente ont été modifiés. Un administrateur doit réinitialiser le lot de tirage avant de reprendre les participations.',409);
             $row=$this->availableFixedPosition($batch,$locationId,$date);if($row)return$row;
-            $this->pdo->prepare("UPDATE fixed_batches SET status='completed',completed_at=COALESCE(completed_at,NOW()),updated_at=NOW() WHERE id=? AND status='active'")->execute([$batch['id']]);
+            $pending=$this->pdo->prepare('SELECT COUNT(*) FROM fixed_batch_positions WHERE batch_id=? AND consumed_at IS NULL');$pending->execute([$batch['id']]);
+            if((int)$pending->fetchColumn()>0){$plan=$planner->plan($locationId,$date,$configuredQuotas,(int)$analysis['scale']);if($plan['kind']==='unavailable')throw new SpinException('INVENTORY_UNAVAILABLE','Aucun cadeau activé n’est disponible dans ce point de vente.',409);(new FixedBatchService($this->pdo,$this->settings,new AuditService($this->pdo)))->resetInTransaction($locationId,'inventory_exhaustion_batch_transition','fixed_batch_inventory_transition');}
+            else$this->pdo->prepare("UPDATE fixed_batches SET status='completed',completed_at=COALESCE(completed_at,NOW()),updated_at=NOW() WHERE id=? AND status='active'")->execute([$batch['id']]);
         }
-        $this->assertNewBatchStockCapacity($locationId,$date,$analysis);
-        try { $sequence=GiftProbabilityService::fixedSequence($analysis); }
-        catch (\RuntimeException $e) { throw new SpinException('FIXED_BATCH_TOO_LARGE',$e->getMessage(),422); }
+        $plan??=$planner->plan($locationId,$date,$configuredQuotas,(int)$analysis['scale']);if($plan['kind']==='unavailable')throw new SpinException('INVENTORY_UNAVAILABLE','Aucun cadeau activé n’est disponible dans ce point de vente.',409);$sequence=FixedBatchInventoryService::randomizedSequence($plan['gift_quotas']);
         $number = $this->pdo->prepare('SELECT COALESCE(MAX(batch_number),0)+1 FROM fixed_batches WHERE location_id=?'); $number->execute([$locationId]);
-        $defaultGiftId=(int)$analysis['guaranteed']['gift_id'];$giftQuotas=[$defaultGiftId=>(int)$analysis['base_units']];foreach($analysis['quotas']as$giftId=>$quota)$giftQuotas[(int)$giftId]=(int)$quota;ksort($giftQuotas);
-        $fingerprint=GiftProbabilityService::configurationFingerprint($defaultGiftId,$giftQuotas);
-        $snapshot=json_encode(['scale'=>$analysis['scale'],'guaranteed_gift_id'=>$defaultGiftId,'quotas'=>$analysis['quotas'],'gift_quotas'=>$giftQuotas,'configuration_fingerprint'=>$fingerprint],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR);
+        $stockSnapshot=[];foreach($plan['stocks']as$giftId=>$stock)$stockSnapshot[(int)$giftId]=(int)$stock['remaining_stock'];
+        $snapshot=json_encode(['distribution_kind'=>$plan['kind'],'scale'=>$analysis['scale'],'guaranteed_gift_id'=>$defaultGiftId,'quotas'=>$analysis['quotas'],'configured_gift_quotas'=>$configuredQuotas,'gift_quotas'=>$plan['gift_quotas'],'fallback_stock_snapshot'=>$plan['kind']==='inventory_fallback'?$stockSnapshot:null,'configuration_fingerprint'=>$currentFingerprint],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR);
         $this->pdo->prepare("INSERT INTO fixed_batches (location_id,batch_number,configuration_version,batch_length,configuration_snapshot,status,created_at,updated_at) VALUES (?,?,?,?,?,'active',NOW(),NOW())")->execute([$locationId,(int)$number->fetchColumn(),(int)$this->settings->get('gift_probability_config_version',0),count($sequence),$snapshot]);
         $batchId=(int)$this->pdo->lastInsertId(); $insert=$this->pdo->prepare('INSERT INTO fixed_batch_positions (batch_id,position_number,outcome,gift_id,created_at) VALUES (?,?,?,?,NOW())');
-        foreach($sequence as $index=>$giftId)$insert->execute([$batchId,$index+1,$giftId===null?'base':'bonus',$giftId===null?$defaultGiftId:$giftId]);
+        foreach($sequence as $index=>$giftId)$insert->execute([$batchId,$index+1,$giftId===$defaultGiftId?'base':'bonus',$giftId]);
+        if($plan['kind']==='inventory_fallback')(new AuditService($this->pdo))->log('fixed_batch_inventory_fallback_started','fixed_batch',$batchId,['location_id'=>$locationId,'configured_gift_quotas'=>$configuredQuotas,'effective_gift_quotas'=>$plan['gift_quotas'],'stock_snapshot'=>$stockSnapshot,'configuration_fingerprint'=>$currentFingerprint,'configuration_version'=>(int)$this->settings->get('gift_probability_config_version',0)]);
         $batch=['id'=>$batchId,'configuration_snapshot'=>$snapshot];
         return$this->availableFixedPosition($batch,$locationId,$date)?:throw new SpinException('SERVER_ERROR','Impossible de créer le lot garanti.',500);
     }
@@ -220,15 +211,7 @@ final class SpinService
         $stmt=$this->pdo->prepare('SELECT id position_id,position_number,gift_id FROM fixed_batch_positions WHERE batch_id=? AND consumed_at IS NULL ORDER BY position_number FOR UPDATE');$stmt->execute([$batch['id']]);$positions=$stmt->fetchAll();
         $snapshot=json_decode((string)$batch['configuration_snapshot'],true);$baseGiftId=(int)($snapshot['guaranteed_gift_id']??0);$stocks=[];
         foreach($positions as$position){$giftId=$position['gift_id']===null?$baseGiftId:(int)$position['gift_id'];if(!array_key_exists($giftId,$stocks))$stocks[$giftId]=$this->stockFor($locationId,$giftId,$date);$stock=$stocks[$giftId];if($stock&&(int)$stock['remaining_stock']>0)return$position+['gift_id'=>$giftId,'batch_id'=>(int)$batch['id'],'base_gift_id'=>$baseGiftId,'stock_id'=>(int)$stock['id'],'remaining_stock'=>(int)$stock['remaining_stock']];}
-        if($positions)throw new SpinException('INVENTORY_UNAVAILABLE','Aucun cadeau restant dans le lot garanti n’est actuellement disponible.',409);
         return false;
-    }
-
-    private function assertNewBatchStockCapacity(int $locationId,string $date,array $analysis): void
-    {
-        $required=[(int)$analysis['guaranteed']['gift_id']=>(int)$analysis['base_units']];foreach($analysis['quotas']as$giftId=>$quota)if((int)$quota>0)$required[(int)$giftId]=(int)$quota;ksort($required);
-        $stmt=$this->pdo->prepare('SELECT s.remaining_stock,g.name FROM gifts g LEFT JOIN gift_daily_stock s ON s.gift_id=g.id AND s.location_id=? AND s.stock_date=? WHERE g.id=? FOR UPDATE');
-        foreach($required as$giftId=>$quantity){$stmt->execute([$locationId,$date,$giftId]);$stock=$stmt->fetch();if(!$stock||(int)($stock['remaining_stock']??0)<$quantity)throw new SpinException('INVENTORY_UNAVAILABLE','Le stock de '.($stock['name']??'ce cadeau').' ne permet pas de démarrer un nouveau lot garanti.',409);}
     }
 
     private function assertFixedBatchIntegrity(array $batch): void

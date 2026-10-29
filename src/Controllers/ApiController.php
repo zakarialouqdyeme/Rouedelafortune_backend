@@ -29,11 +29,12 @@ final class ApiController
     public function wheel(): never
     {
         header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');header('Pragma: no-cache');
+        $locationId=null;
         if ($this->settings->bool('prize_system_configured', false)) {
-            $locationId=null;try{if(!empty($_GET['site']))$locationId=(int)(new LocationService($this->pdo,$this->settings))->resolveCode((string)$_GET['site'])['id'];elseif(!empty($_GET['location_id']))$locationId=(int)(new LocationService($this->pdo,$this->settings))->resolveId((int)$_GET['location_id'])['id'];}catch(SpinException $e){JsonResponse::error($e->errorCode,$e->getMessage(),$e->httpStatus);}
+            try{if(!empty($_GET['site']))$locationId=(int)(new LocationService($this->pdo,$this->settings))->resolveCode((string)$_GET['site'])['id'];elseif(!empty($_GET['location_id']))$locationId=(int)(new LocationService($this->pdo,$this->settings))->resolveId((int)$_GET['location_id'])['id'];}catch(SpinException $e){JsonResponse::error($e->errorCode,$e->getMessage(),$e->httpStatus);}
             try{$probabilities=new GiftProbabilityService($this->pdo,$this->settings);if($locationId){$configuration=$probabilities->effectiveConfiguration($locationId);$ids=$configuration['enabled_gift_ids'];}else{$rules=$probabilities->effectiveRules(null);$analysis=GiftProbabilityService::analyse($rules,(int)$this->settings->get('fixed_max_batch_size',GiftProbabilityService::DEFAULT_MAX_BATCH));$ids=[(int)$analysis['guaranteed']['gift_id']];foreach($analysis['quotas']as$giftId=>$quota)if((int)$quota>0)$ids[]=(int)$giftId;}}catch(\RuntimeException$e){JsonResponse::error('PRIZE_CONFIGURATION_INCOMPLETE',$e->getMessage(),503);}if(!$ids)JsonResponse::error('PRIZE_CONFIGURATION_INCOMPLETE','La configuration des cadeaux est incomplète.',503);$ids=array_values(array_unique(array_map('intval',$ids)));$placeholders=implode(',',array_fill(0,count($ids),'?'));
-            $stmt = $this->pdo->prepare("SELECT id,name,image_path,display_order FROM gifts WHERE active=1 AND deleted_at IS NULL AND is_no_prize=0 AND id IN ($placeholders) ORDER BY display_order,id");
-            $stmt->execute($ids);
+            $stockFilter=$locationId?' AND EXISTS (SELECT 1 FROM gift_daily_stock s WHERE s.gift_id=gifts.id AND s.location_id=? AND s.stock_date=CURRENT_DATE AND s.remaining_stock>0)':'';$stmt = $this->pdo->prepare("SELECT id,name,image_path,display_order FROM gifts WHERE active=1 AND deleted_at IS NULL AND is_no_prize=0 AND id IN ($placeholders){$stockFilter} ORDER BY display_order,id");
+            $stmt->execute($locationId?[...$ids,$locationId]:$ids);
         } else {
             $stmt = $this->pdo->query('SELECT id,name,image_path,display_order FROM gifts WHERE active=1 AND deleted_at IS NULL ORDER BY display_order,id');
         }
@@ -42,7 +43,7 @@ final class ApiController
             'name' => $gift['name'],
             'image_url' => public_asset_url($gift['image_path']),
             'display_order' => (int) $gift['display_order'],
-        ], $stmt->fetchAll());
+        ], $stmt->fetchAll());if($locationId!==null&&$gifts===[])JsonResponse::error('INVENTORY_UNAVAILABLE','Aucun cadeau activé n’est disponible dans ce point de vente.',409);
         JsonResponse::success(['campaign_name' => $this->settings->get('campaign_name', 'Roue de la Fortune'), 'gifts' => $gifts]);
     }
 
