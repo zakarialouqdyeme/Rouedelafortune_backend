@@ -138,8 +138,7 @@ final class SpinService
     {
         if (!$location) throw new SpinException('LOCATION_REQUIRED', 'Sélectionnez un point de vente.', 422);
         $probabilities = new GiftProbabilityService($this->pdo, $this->settings);
-        $rules = $probabilities->effectiveRules((int) $location['id']);
-        try { $analysis = GiftProbabilityService::analyse($rules, (int) $this->settings->get('fixed_max_batch_size', GiftProbabilityService::DEFAULT_MAX_BATCH)); }
+        try { $configuration=$probabilities->effectiveConfiguration((int)$location['id']);$analysis=$configuration['analysis']; }
         catch (\RuntimeException $e) { throw new SpinException('PRIZE_CONFIGURATION_INCOMPLETE', $e->getMessage(), 503); }
         $default = $analysis['guaranteed'];
         $mode = in_array($location['distribution_mode_override'], [PrizeDistributionService::RANDOM, PrizeDistributionService::FIXED], true)
@@ -147,8 +146,12 @@ final class SpinService
         if (!in_array($mode, [PrizeDistributionService::RANDOM, PrizeDistributionService::FIXED], true)) $mode = PrizeDistributionService::RANDOM;
         $selectedGiftId = GiftProbabilityService::draw($analysis); $fixed = [];
         if ($mode === PrizeDistributionService::FIXED) {
-            $fixed = $this->nextFixedPosition((int) $location['id'], $analysis); $selectedGiftId = $fixed['gift_id'] !== null ? (int) $fixed['gift_id'] : null;
+            $fixed = $this->nextFixedPosition((int) $location['id'], $analysis,$configuration['fingerprint']); $selectedGiftId = $fixed['gift_id'] !== null ? (int) $fixed['gift_id'] : null;
             if (!empty($fixed['base_gift_id']) && (int)$fixed['base_gift_id'] !== (int)$default['gift_id']) $default=$this->physicalGift((int)$fixed['base_gift_id']);
+        }
+        if($selectedGiftId!==null&&!in_array($selectedGiftId,$configuration['enabled_gift_ids'],true)){
+            if($mode===PrizeDistributionService::FIXED)throw new SpinException('FIXED_BATCH_RESET_REQUIRED','Les cadeaux de ce point de vente ont été modifiés. Un administrateur doit réinitialiser le lot de tirage avant de reprendre les participations.',409);
+            throw new SpinException('PRIZE_CONFIGURATION_INCOMPLETE','Le cadeau sélectionné n’est pas autorisé pour ce point de vente.',503);
         }
         $defaultStock = $this->stockFor((int) $location['id'], (int) $default['gift_id'], $date);
         if (!$defaultStock || (int) $defaultStock['remaining_stock'] < 1) throw new SpinException('INVENTORY_UNAVAILABLE', 'Le cadeau par défaut est épuisé dans ce point de vente.', 409);
@@ -179,16 +182,18 @@ final class SpinService
 
     private function physicalGift(int $giftId): array
     {
-        $stmt=$this->pdo->prepare('SELECT id,id gift_id,name,image_path FROM gifts WHERE id=? AND is_no_prize=0 AND deleted_at IS NULL');$stmt->execute([$giftId]);$gift=$stmt->fetch();if(!$gift)throw new SpinException('PRIZE_CONFIGURATION_INCOMPLETE','Un cadeau figé dans le lot n’existe plus.',503);return$gift;
+        $stmt=$this->pdo->prepare('SELECT id,id gift_id,name,image_path FROM gifts WHERE id=? AND active=1 AND is_no_prize=0 AND deleted_at IS NULL');$stmt->execute([$giftId]);$gift=$stmt->fetch();if(!$gift)throw new SpinException('PRIZE_CONFIGURATION_INCOMPLETE','Un cadeau figé dans le lot n’existe plus.',503);return$gift;
     }
 
-    private function nextFixedPosition(int $locationId, array $analysis): array
+    private function nextFixedPosition(int $locationId,array $analysis,string$currentFingerprint): array
     {
         $batches=$this->pdo->prepare("SELECT id,batch_number,batch_length,configuration_snapshot FROM fixed_batches WHERE location_id=? AND status='active' ORDER BY batch_number,id FOR UPDATE");
         $batches->execute([$locationId]);$active=$batches->fetchAll();
         if(count($active)>1)throw new SpinException('FIXED_BATCH_STATE_CONFLICT','Plusieurs lots actifs existent pour ce point de vente. Aucun résultat ne sera attribué avant vérification.',503);
         if($active){
             $batch=$active[0];$this->assertFixedBatchIntegrity($batch);
+            $snapshot=json_decode((string)$batch['configuration_snapshot'],true);$batchFingerprint=is_array($snapshot)?GiftProbabilityService::snapshotFingerprint($snapshot):null;
+            if($batchFingerprint===null||!hash_equals($currentFingerprint,$batchFingerprint))throw new SpinException('FIXED_BATCH_RESET_REQUIRED','Les cadeaux de ce point de vente ont été modifiés. Un administrateur doit réinitialiser le lot de tirage avant de reprendre les participations.',409);
             $position=$this->pdo->prepare("SELECT p.id position_id,p.gift_id,b.id batch_id,JSON_UNQUOTE(JSON_EXTRACT(b.configuration_snapshot,'$.guaranteed_gift_id')) base_gift_id FROM fixed_batches b JOIN fixed_batch_positions p ON p.batch_id=b.id WHERE b.id=? AND p.consumed_at IS NULL ORDER BY p.position_number LIMIT 1 FOR UPDATE");
             $position->execute([$batch['id']]);$row=$position->fetch();if($row)return$row;
             $this->pdo->prepare("UPDATE fixed_batches SET status='completed',completed_at=COALESCE(completed_at,NOW()),updated_at=NOW() WHERE id=? AND status='active'")->execute([$batch['id']]);
@@ -197,7 +202,7 @@ final class SpinService
         catch (\RuntimeException $e) { throw new SpinException('FIXED_BATCH_TOO_LARGE',$e->getMessage(),422); }
         $number = $this->pdo->prepare('SELECT COALESCE(MAX(batch_number),0)+1 FROM fixed_batches WHERE location_id=?'); $number->execute([$locationId]);
         $defaultGiftId=(int)$analysis['guaranteed']['gift_id'];$giftQuotas=[$defaultGiftId=>(int)$analysis['base_units']];foreach($analysis['quotas']as$giftId=>$quota)$giftQuotas[(int)$giftId]=(int)$quota;ksort($giftQuotas);
-        $fingerprint=hash('sha256',json_encode(['guaranteed_gift_id'=>$defaultGiftId,'gift_quotas'=>$giftQuotas],JSON_THROW_ON_ERROR));
+        $fingerprint=GiftProbabilityService::configurationFingerprint($defaultGiftId,$giftQuotas);
         $snapshot=json_encode(['scale'=>$analysis['scale'],'guaranteed_gift_id'=>$defaultGiftId,'quotas'=>$analysis['quotas'],'gift_quotas'=>$giftQuotas,'configuration_fingerprint'=>$fingerprint],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR);
         $this->pdo->prepare("INSERT INTO fixed_batches (location_id,batch_number,configuration_version,batch_length,configuration_snapshot,status,created_at,updated_at) VALUES (?,?,?,?,?,'active',NOW(),NOW())")->execute([$locationId,(int)$number->fetchColumn(),(int)$this->settings->get('gift_probability_config_version',0),count($sequence),$snapshot]);
         $batchId=(int)$this->pdo->lastInsertId(); $insert=$this->pdo->prepare('INSERT INTO fixed_batch_positions (batch_id,position_number,outcome,gift_id,created_at) VALUES (?,?,?,?,NOW())');

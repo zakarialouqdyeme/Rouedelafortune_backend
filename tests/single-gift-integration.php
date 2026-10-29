@@ -7,6 +7,8 @@ require dirname(__DIR__) . '/src/bootstrap.php';
 use App\Config\Config;
 use App\Database\Connection;
 use App\Repositories\WinnerRepository;
+use App\Services\AuditService;
+use App\Services\FixedBatchService;
 use App\Services\PhoneNormalizer;
 use App\Services\SettingService;
 use App\Services\SpinException;
@@ -119,7 +121,7 @@ try {
     $reserved=$pdo->prepare("SELECT COUNT(*) FROM participations WHERE phone_normalized='212600000005' AND status IN ('reserved','completed')");$reserved->execute();assertSameValue(0,(int)$reserved->fetchColumn(),'Failed stock check consumed phone eligibility.');
     $pdo->prepare('UPDATE gift_daily_stock SET remaining_stock=10 WHERE location_id=? AND gift_id=? AND stock_date=CURRENT_DATE')->execute([$firstLocation['id'],$mugId]);$result=$spin($pdo,$firstLocation,'0600000005');assertSingleGiftResponse($result,$mugId);assertSameValue('completed',(string)$pdo->query('SELECT status FROM fixed_batches WHERE id='.(int)$blockedBatch)->fetchColumn(),'Replenished blocked batch did not resume.');
 
-    $legacySnapshot=json_encode(['source'=>'legacy_fixed_quota_20','batch_length'=>1,'guaranteed_gift_id'=>$defaultId],JSON_THROW_ON_ERROR);$legacyBatchInsert=$pdo->prepare("INSERT INTO fixed_batches (location_id,batch_number,configuration_version,batch_length,configuration_snapshot,status,created_at,updated_at) VALUES (?,99,1,1,?,'active',NOW(),NOW())");$legacyBatchInsert->execute([$firstLocation['id'],$legacySnapshot]);$legacyBatchId=(int)$pdo->lastInsertId();$pdo->prepare("INSERT INTO fixed_batch_positions (batch_id,position_number,outcome,gift_id,created_at) VALUES (?,1,'apron',?,NOW())")->execute([$legacyBatchId,$mugId]);$result=$spin($pdo,$firstLocation,'0600000006');assertSingleGiftResponse($result,$mugId);assertSameValue('completed',(string)$pdo->query('SELECT status FROM fixed_batches WHERE id='.$legacyBatchId)->fetchColumn(),'Legacy fixed batch was not consumed compatibly.');
+    $legacySnapshot=json_encode(['source'=>'legacy_fixed_quota_20','batch_length'=>1,'guaranteed_gift_id'=>$defaultId],JSON_THROW_ON_ERROR);$legacyBatchInsert=$pdo->prepare("INSERT INTO fixed_batches (location_id,batch_number,configuration_version,batch_length,configuration_snapshot,status,created_at,updated_at) VALUES (?,99,1,1,?,'active',NOW(),NOW())");$legacyBatchInsert->execute([$firstLocation['id'],$legacySnapshot]);$legacyBatchId=(int)$pdo->lastInsertId();$pdo->prepare("INSERT INTO fixed_batch_positions (batch_id,position_number,outcome,gift_id,created_at) VALUES (?,1,'apron',?,NOW())")->execute([$legacyBatchId,$mugId]);try{$spin($pdo,$firstLocation,'0600000006');throw new RuntimeException('Legacy batch without a comparable fingerprint was consumed.');}catch(SpinException$e){assertSameValue('FIXED_BATCH_RESET_REQUIRED',$e->errorCode,'Legacy batch returned the wrong compatibility error.');}(new FixedBatchService($pdo,new SettingService($pdo),new AuditService($pdo)))->reset((int)$firstLocation['id']);assertSameValue('cancelled',(string)$pdo->query('SELECT status FROM fixed_batches WHERE id='.$legacyBatchId)->fetchColumn(),'Legacy fixed batch was not safely superseded.');
 
     $configure($pdo,$defaultId,[$mugId=>[1,20],$airpodsId=>[1,10]]);$pdo->exec("UPDATE settings SET setting_value='fixed_quota' WHERE setting_key='campaign_prize_mode'");foreach([$defaultId,$mugId,$airpodsId]as$giftId)$stock->execute([$giftId,$firstLocation['id'],100,100]);
     $counts=[$defaultId=>0,$mugId=>0,$airpodsId=>0];$activeBatchId=null;

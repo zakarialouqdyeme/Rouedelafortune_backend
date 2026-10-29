@@ -36,6 +36,7 @@ final class SafeDeletionService
     {
         $this->pdo->beginTransaction();
         try {
+            CampaignLockService::acquire($this->pdo);
             $this->row('SELECT id FROM gifts WHERE id=? FOR UPDATE', $id, 'Cadeau introuvable.');
             $disposition = $this->giftDisposition($id);
             if ((bool) $disposition['active']) throw new \RuntimeException('Un cadeau actif ne peut pas être supprimé. Désactivez-le d’abord.');

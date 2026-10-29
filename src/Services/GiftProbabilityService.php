@@ -21,8 +21,8 @@ final class GiftProbabilityService
         }
         $scope = $useLocation ? $locationId : null;
         $stmt = $scope === null
-            ? $this->pdo->prepare('SELECT r.id rule_id,r.location_id,r.gift_id,r.campaign_role,r.numerator,r.denominator,r.active,g.id,g.name,g.image_path,g.display_order FROM gift_probability_rules r JOIN gifts g ON g.id=r.gift_id WHERE r.location_id IS NULL AND g.deleted_at IS NULL AND g.is_no_prize=0 ORDER BY g.display_order,g.id')
-            : $this->pdo->prepare('SELECT r.id rule_id,r.location_id,r.gift_id,r.campaign_role,r.numerator,r.denominator,r.active,g.id,g.name,g.image_path,g.display_order FROM gift_probability_rules r JOIN gifts g ON g.id=r.gift_id WHERE r.location_id=? AND g.deleted_at IS NULL AND g.is_no_prize=0 ORDER BY g.display_order,g.id');
+            ? $this->pdo->prepare('SELECT r.id rule_id,r.location_id,r.gift_id,r.campaign_role,r.numerator,r.denominator,r.active,g.id,g.name,g.image_path,g.display_order FROM gift_probability_rules r JOIN gifts g ON g.id=r.gift_id WHERE r.location_id IS NULL AND g.active=1 AND g.deleted_at IS NULL AND g.is_no_prize=0 ORDER BY g.display_order,g.id')
+            : $this->pdo->prepare('SELECT r.id rule_id,r.location_id,r.gift_id,r.campaign_role,r.numerator,r.denominator,r.active,g.id,g.name,g.image_path,g.display_order FROM gift_probability_rules r JOIN gifts g ON g.id=r.gift_id WHERE r.location_id=? AND g.active=1 AND g.deleted_at IS NULL AND g.is_no_prize=0 ORDER BY g.display_order,g.id');
         $stmt->execute($scope === null ? [] : [$scope]);
         return $stmt->fetchAll();
     }
@@ -41,6 +41,33 @@ final class GiftProbabilityService
     public function locationUsesOverride(int $locationId): bool
     {
         $stmt=$this->pdo->prepare('SELECT probability_rules_override FROM locations WHERE id=?');$stmt->execute([$locationId]);return(bool)$stmt->fetchColumn();
+    }
+
+    public function effectiveConfiguration(int $locationId): array
+    {
+        $rules=$this->effectiveRules($locationId);
+        $analysis=self::analyse($rules,(int)$this->settings->get('fixed_max_batch_size',self::DEFAULT_MAX_BATCH));
+        $defaultId=(int)$analysis['guaranteed']['gift_id'];$giftQuotas=[$defaultId=>(int)$analysis['base_units']];$enabled=[];
+        $enabled[$defaultId]=$analysis['guaranteed'];
+        foreach($analysis['bonuses']as$bonus){$giftId=(int)$bonus['gift_id'];$quota=(int)($analysis['quotas'][$giftId]??0);$giftQuotas[$giftId]=$quota;if($quota>0)$enabled[$giftId]=$bonus;}
+        ksort($giftQuotas);ksort($enabled);
+        $fingerprint=self::configurationFingerprint($defaultId,$giftQuotas);
+        return ['rules'=>$rules,'analysis'=>$analysis,'enabled_gifts'=>array_values($enabled),'enabled_gift_ids'=>array_keys($enabled),'gift_quotas'=>$giftQuotas,'fingerprint'=>$fingerprint,'version'=>(int)$this->settings->get('gift_probability_config_version',0),'uses_override'=>$this->locationUsesOverride($locationId)];
+    }
+
+    public static function configurationFingerprint(int $defaultGiftId,array $giftQuotas): string
+    {
+        $normalized=[];foreach($giftQuotas as$giftId=>$quota)if((int)$quota>0)$normalized[(int)$giftId]=(int)$quota;ksort($normalized);
+        return hash('sha256',json_encode(['guaranteed_gift_id'=>$defaultGiftId,'gift_quotas'=>$normalized],JSON_THROW_ON_ERROR));
+    }
+
+    public static function snapshotFingerprint(array $snapshot): ?string
+    {
+        if(!empty($snapshot['configuration_fingerprint'])&&is_string($snapshot['configuration_fingerprint']))return$snapshot['configuration_fingerprint'];
+        $defaultId=(int)($snapshot['guaranteed_gift_id']??0);if($defaultId<1)return null;
+        $quotas=null;if(isset($snapshot['gift_quotas'])&&is_array($snapshot['gift_quotas']))$quotas=$snapshot['gift_quotas'];
+        elseif(isset($snapshot['scale'],$snapshot['quotas'])&&is_array($snapshot['quotas']))$quotas=[$defaultId=>(int)$snapshot['scale']-array_sum(array_map('intval',$snapshot['quotas']))]+$snapshot['quotas'];
+        return$quotas===null?null:self::configurationFingerprint($defaultId,$quotas);
     }
 
     public function save(?int $locationId, array $input, bool $inherit = false): array

@@ -9,6 +9,7 @@ use App\Config\Config;
 use App\Services\AuditService;
 use App\Services\CampaignResetService;
 use App\Services\GiftProbabilityService;
+use App\Services\FixedBatchService;
 use App\Services\PhoneNormalizer;
 use App\Services\SettingService;
 use App\Services\SpinException;
@@ -75,12 +76,13 @@ try{
 
     $secondCounts=[$defaultId=>0,$capId=>0,$vestId=>0];for($i=0;$i<20;$i++){$result=fqSpin($pdo,$localLocation,sprintf('061200%04d',$i));$secondCounts[(int)$result['gift']['id']]++;}fqAssert($secondCounts===$counts,'Second completed batch did not preserve 18/1/1.');
 
-    // A location inheriting global rules starts a frozen batch. Switching to a
-    // changed local configuration must not alter that already-created sequence.
+    // A location inheriting global rules starts a frozen batch. Midnight must not
+    // replace it, while a changed local configuration must block it until reset.
     for($i=0;$i<4;$i++)fqSpin($pdo,$globalLocation,sprintf('062100%04d',$i));$frozen=fqBatch($pdo,$globalLocation);$frozenId=(int)$frozen['id'];$frozenVersion=(int)$frozen['configuration_version'];
-    $changedRules=fqRules($pdo,$defaultId,$capId,$vestId,2,1);$changed=fqSave($pdo,$globalLocation,$changedRules);fqAssert($changed['changed']===true&&(int)$changed['version']>$frozenVersion,'Changed local configuration did not advance its version.');
     $pdo->prepare('UPDATE fixed_batches SET created_at=DATE_SUB(NOW(),INTERVAL 1 DAY) WHERE id=?')->execute([$frozenId]);fqSpin($pdo,$globalLocation,'0621999999');fqAssert((int)fqBatch($pdo,$globalLocation)['id']===$frozenId,'Crossing midnight replaced an unfinished batch.');
-    for($i=5;$i<20;$i++)fqSpin($pdo,$globalLocation,sprintf('062100%04d',$i));fqAssert(fqCounts($pdo,$frozenId)===[$defaultId=>18,$capId=>1,$vestId=>1],'Mid-batch configuration change mutated frozen quotas.');
+    $changedRules=fqRules($pdo,$defaultId,$capId,$vestId,2,1);$changed=fqSave($pdo,$globalLocation,$changedRules);fqAssert($changed['changed']===true&&(int)$changed['version']>$frozenVersion,'Changed local configuration did not advance its version.');
+    try{fqSpin($pdo,$globalLocation,'0621000005');throw new RuntimeException('Incompatible frozen batch was consumed.');}catch(SpinException$e){fqAssert($e->errorCode==='FIXED_BATCH_RESET_REQUIRED','Changed configuration returned the wrong batch error.');}
+    $reset=(new FixedBatchService($pdo,new SettingService($pdo),new AuditService($pdo)))->reset($globalLocation);fqAssert($reset['reset']===true&&(string)$pdo->query('SELECT status FROM fixed_batches WHERE id='.$frozenId)->fetchColumn()==='cancelled','Manual reset did not supersede the frozen batch.');fqAssert(fqCounts($pdo,$frozenId)===[$defaultId=>18,$capId=>1,$vestId=>1],'Manual reset mutated persisted frozen quotas.');
     for($i=0;$i<20;$i++)fqSpin($pdo,$globalLocation,sprintf('062200%04d',$i));$newBatch=fqBatch($pdo,$globalLocation,'completed');fqAssert(fqCounts($pdo,(int)$newBatch['id'])===[$defaultId=>17,$capId=>2,$vestId=>1],'New batch did not adopt changed 17/2/1 local quotas.');
 
     // Simultaneous locations must keep independent batches and stock.

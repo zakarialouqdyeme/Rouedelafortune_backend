@@ -24,6 +24,7 @@ match ($route) {
     '/logout' => $controller->logout(),
     '/gifts' => $controller->gifts(),
     '/probabilities' => $controller->probabilities(),
+    '/probabilities/reset-batch' => $controller->resetFixedBatch(),
     '/gift-form' => $controller->giftForm(),
     '/stock' => $controller->stock(),
     '/locations' => $controller->locations(),
