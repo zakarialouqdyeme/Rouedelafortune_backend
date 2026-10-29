@@ -153,7 +153,9 @@ final class SpinService
             if($mode===PrizeDistributionService::FIXED)throw new SpinException('FIXED_BATCH_RESET_REQUIRED','Les cadeaux de ce point de vente ont été modifiés. Un administrateur doit réinitialiser le lot de tirage avant de reprendre les participations.',409);
             throw new SpinException('PRIZE_CONFIGURATION_INCOMPLETE','Le cadeau sélectionné n’est pas autorisé pour ce point de vente.',503);
         }
-        $defaultStock = $this->stockFor((int) $location['id'], (int) $default['gift_id'], $date);
+        $defaultStock = $mode === PrizeDistributionService::FIXED
+            ? ['id'=>(int)$fixed['stock_id'],'remaining_stock'=>(int)$fixed['remaining_stock']]
+            : $this->stockFor((int) $location['id'], (int) $default['gift_id'], $date);
         if (!$defaultStock || (int) $defaultStock['remaining_stock'] < 1) throw new SpinException('INVENTORY_UNAVAILABLE', 'Le cadeau par défaut est épuisé dans ce point de vente.', 409);
 
         $selected = $default;
@@ -162,7 +164,9 @@ final class SpinService
             $special = null; foreach ($analysis['bonuses'] as $candidate) if ((int) $candidate['gift_id'] === $selectedGiftId) { $special=$candidate; break; }
             if (!$special && $mode===PrizeDistributionService::FIXED) $special=$this->physicalGift($selectedGiftId);
             if (!$special) throw new SpinException('PRIZE_CONFIGURATION_INCOMPLETE', 'Le cadeau spécial n’est plus configuré.', 503);
-            $specialStock = $this->stockFor((int) $location['id'], (int) $special['gift_id'], $date);
+            $specialStock = $mode === PrizeDistributionService::FIXED
+                ? ['id'=>(int)$fixed['stock_id'],'remaining_stock'=>(int)$fixed['remaining_stock']]
+                : $this->stockFor((int) $location['id'], (int) $special['gift_id'], $date);
             if (!$specialStock || (int) $specialStock['remaining_stock'] < 1) {
                 if ($mode === PrizeDistributionService::FIXED) throw new SpinException('INVENTORY_UNAVAILABLE', 'Le cadeau spécial requis par le lot garanti est épuisé.', 409);
             } else {
@@ -194,8 +198,7 @@ final class SpinService
             $batch=$active[0];$this->assertFixedBatchIntegrity($batch);
             $snapshot=json_decode((string)$batch['configuration_snapshot'],true);$batchFingerprint=is_array($snapshot)?GiftProbabilityService::snapshotFingerprint($snapshot):null;
             if($batchFingerprint===null||!hash_equals($currentFingerprint,$batchFingerprint))throw new SpinException('FIXED_BATCH_RESET_REQUIRED','Les cadeaux de ce point de vente ont été modifiés. Un administrateur doit réinitialiser le lot de tirage avant de reprendre les participations.',409);
-            $position=$this->pdo->prepare("SELECT p.id position_id,p.gift_id,b.id batch_id,JSON_UNQUOTE(JSON_EXTRACT(b.configuration_snapshot,'$.guaranteed_gift_id')) base_gift_id FROM fixed_batches b JOIN fixed_batch_positions p ON p.batch_id=b.id WHERE b.id=? AND p.consumed_at IS NULL ORDER BY p.position_number LIMIT 1 FOR UPDATE");
-            $position->execute([$batch['id']]);$row=$position->fetch();if($row)return$row;
+            $row=$this->availableFixedPosition($batch,$locationId,$date);if($row)return$row;
             $this->pdo->prepare("UPDATE fixed_batches SET status='completed',completed_at=COALESCE(completed_at,NOW()),updated_at=NOW() WHERE id=? AND status='active'")->execute([$batch['id']]);
         }
         $this->assertNewBatchStockCapacity($locationId,$date,$analysis);
@@ -208,8 +211,17 @@ final class SpinService
         $this->pdo->prepare("INSERT INTO fixed_batches (location_id,batch_number,configuration_version,batch_length,configuration_snapshot,status,created_at,updated_at) VALUES (?,?,?,?,?,'active',NOW(),NOW())")->execute([$locationId,(int)$number->fetchColumn(),(int)$this->settings->get('gift_probability_config_version',0),count($sequence),$snapshot]);
         $batchId=(int)$this->pdo->lastInsertId(); $insert=$this->pdo->prepare('INSERT INTO fixed_batch_positions (batch_id,position_number,outcome,gift_id,created_at) VALUES (?,?,?,?,NOW())');
         foreach($sequence as $index=>$giftId)$insert->execute([$batchId,$index+1,$giftId===null?'base':'bonus',$giftId===null?$defaultGiftId:$giftId]);
-        $position=$this->pdo->prepare("SELECT p.id position_id,p.gift_id,b.id batch_id,JSON_UNQUOTE(JSON_EXTRACT(b.configuration_snapshot,'$.guaranteed_gift_id')) base_gift_id FROM fixed_batches b JOIN fixed_batch_positions p ON p.batch_id=b.id WHERE b.id=? AND p.consumed_at IS NULL ORDER BY p.position_number LIMIT 1 FOR UPDATE");
-        $position->execute([$batchId]);return$position->fetch()?:throw new SpinException('SERVER_ERROR','Impossible de créer le lot garanti.',500);
+        $batch=['id'=>$batchId,'configuration_snapshot'=>$snapshot];
+        return$this->availableFixedPosition($batch,$locationId,$date)?:throw new SpinException('SERVER_ERROR','Impossible de créer le lot garanti.',500);
+    }
+
+    private function availableFixedPosition(array $batch,int $locationId,string $date): array|false
+    {
+        $stmt=$this->pdo->prepare('SELECT id position_id,position_number,gift_id FROM fixed_batch_positions WHERE batch_id=? AND consumed_at IS NULL ORDER BY position_number FOR UPDATE');$stmt->execute([$batch['id']]);$positions=$stmt->fetchAll();
+        $snapshot=json_decode((string)$batch['configuration_snapshot'],true);$baseGiftId=(int)($snapshot['guaranteed_gift_id']??0);$stocks=[];
+        foreach($positions as$position){$giftId=$position['gift_id']===null?$baseGiftId:(int)$position['gift_id'];if(!array_key_exists($giftId,$stocks))$stocks[$giftId]=$this->stockFor($locationId,$giftId,$date);$stock=$stocks[$giftId];if($stock&&(int)$stock['remaining_stock']>0)return$position+['gift_id'=>$giftId,'batch_id'=>(int)$batch['id'],'base_gift_id'=>$baseGiftId,'stock_id'=>(int)$stock['id'],'remaining_stock'=>(int)$stock['remaining_stock']];}
+        if($positions)throw new SpinException('INVENTORY_UNAVAILABLE','Aucun cadeau restant dans le lot garanti n’est actuellement disponible.',409);
+        return false;
     }
 
     private function assertNewBatchStockCapacity(int $locationId,string $date,array $analysis): void
